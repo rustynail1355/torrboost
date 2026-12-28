@@ -12,25 +12,31 @@ Watch torrents right away instead of waiting for the download: the server fetche
 
 | Where | Server | Start | Seeking | Stalls per run | CPU, cores | Memory |
 |---|---|---|---|---|---|---|
-| **Mini PC**, live torrents, cache on disk | TorrServer | 13.5 s | 1.8 s | 2.1 s | 0.99 | 86 MB |
-| | **Boost** | **5.6 s** | **1.4 s** | **0.1 s** | **0.33** | **14 MB** |
+| **Mini PC**, live torrents, cache on disk | TorrServer | 10.8 s | 1.8 s | 1.4 s | 0.96 | 87 MB |
+| | **Boost** | **4.6 s** | **1.3 s** | **0.1 s** | **0.32** | **14 MB** |
 | **A quarter of a core**, simulated, 64 MB cache in memory | TorrServer | 2.2 s | 7.0 s | 9.5 s | 0.22 | 294 MB |
 | | **Boost Mini** | **1.3 s** | **1.1 s** | **none** | **0.08** | **77 MB** |
 | **Cores 8 times slower**, simulated, 64 MB cache in memory | TorrServer | 3.3 s | 8.3 s | 26.2 s | 0.16 | 292 MB |
 | | **Boost Mini** | **0.9 s** | **1.0 s** | **none** | **0.06** | **77 MB** |
-| **Android TV box**, ARM, live torrents, 256 MB cache in memory | TorrServer | 14.0 s | 1.5 s | 2.5 s | 0.79 | 634 MB |
-| | **Boost** | **4.6 s** | **1.3 s** | **none** | **0.21** | **271 MB** |
+| **Android TV box**, ARM, live torrents, 256 MB cache in memory | TorrServer | 16.3 s | 1.7 s | 6.3 s | 0.87 | 650 MB |
+| | **Boost** | **4.6 s** | **1.4 s** | **none** | **0.21** | **275 MB** |
+| **Windows 11**, artificial torrent inside the PC, 64 MB cache in memory | TorrServer | 3.0 s | 0.8 s | none | 0.08 | 280 MB |
+| | **Boost** | **2.6 s** | 0.8 s | none | **0.04** | **74 MB** |
 
-TorrServer is version MatriX.152. The mini PC is a Core i5-7260U: 11 pairs of runs. The TV box is a Ugoos SK1 (Amlogic S5, 5 cores), a powerful one: 3 pairs of runs. The films on both were 77 and 103 Mbit/s. "Simulated" means a server CPU slowed down on purpose, not a real device: an artificial torrent, an 88 Mbit/s film, 2–3 runs. Compare neighbouring rows only: conditions differ, and a cache kept in memory is counted in the Memory column.
+**Boost and Mini perform the same during playback: on the mini PC, the TV box and Windows, the differences in CPU, memory and seeking are within measurement error.**
+
+TorrServer is version MatriX.152. The mini PC is a Core i5-7260U: 8 pairs of runs. The TV box is a Ugoos SK1 (Amlogic S5, 5 cores), a powerful one: 3 pairs of runs. The films on both were 77 and 103 Mbit/s. The Windows PC is a Core i5-12400: a 50 Mbit/s film, 7 runs of each server. "Simulated" means a server CPU slowed down on purpose, not a real device: an artificial torrent, an 88 Mbit/s film, 2–3 runs. Compare neighbouring rows only: conditions differ, and a cache kept in memory is counted in the Memory column.
 
 <details>
 <summary>More about the measurements</summary>
 
-- **The numbers** are medians; stalls are the average per run. On the mini PC and the TV box, start is counted from adding the torrent; in the simulation, from pressing "watch" with peers already connected. Playback began after 20 MB on the mini PC and the TV box and after two seconds of film in the simulation; seeking is a long jump, timed to the same amount. Memory is the program's own memory, the highest value in a run.
-- **Mini PC:** Linux, Docker, 2 cores and a 350 Mbit/s cap for each server; they took turns going first; there were enough peers for watching. Both servers had our home settings. Start times vary widely: 7.1–24.1 s for TorrServer and 1.7–12.9 s for Boost.
-- **TV box:** Android 14, 32-bit system, 1 Gbit/s cable, 50 peers, screen off; the servers took turns going first. Another computer read the film over the network; the box itself did not play it. TorrServer stalled in one run of three, for 7.4 s. Start depends heavily on the torrent: 6.6–25.9 s for TorrServer and 4.4–11.6 s for Boost.
+- **The numbers** are medians; stalls are the average per run. On the mini PC, the TV box and Windows, start is counted from adding the torrent; in the simulation, from pressing "watch" with peers already connected. Playback began after 20 MB, or after two seconds of film in the simulation; seeking is a long jump, timed to the same amount, or to 5 MB on Windows. Memory is the program's own memory, the highest value in a run. On Windows it is private bytes; the working set, taken in two runs, was 226 MB for TorrServer and 80 MB for Boost.
+- **Mini PC:** Linux, Docker, 2 cores and a 350 Mbit/s cap for each server; they took turns going first; the pairs used are those where both servers had at least 20 connected peers on average. Both servers had our home settings. Start times vary widely: 7.1–19.8 s for TorrServer and 1.7–11.0 s for Boost.
+- **TV box:** Android 14, 32-bit system, 1 Gbit/s cable, a limit of 50 peers with at least 20 connected, screen off; the servers took turns going first. Another computer read the film over the network; the box itself did not play it. TorrServer stalled in two runs of three, for 7.4 and 11.5 s. Start depends heavily on the torrent: 6.6–25.9 s for TorrServer and 4.4–7.5 s for Boost.
+- **Windows:** the torrent and the server were on one computer, with no internet involved; 13 peers were sending and 12 were silent, all over TCP. Each run played 25 seconds; memory comes from 5 of the 7 runs. Do not compare these rows with live torrents.
+- **Boost and Mini:** 7 pairs on the mini PC under the same peer condition, 3 on the TV box, 7 runs each on Windows. With live torrents, Mini's median start was longer: 7.3 s against 4.2 on the mini PC and 5.8 against 4.2 on the TV box. The spread within each version is larger than that difference: on the mini PC, 1.6–12.4 s for Mini and 2.5–16.6 s for Boost.
 - **Simulation:** 50 peers, all using uTP. With half a core, and with cores five times slower, neither server stalled. A real low-power device may use 2–3 times more CPU than the simulation showed.
-- **Builds:** release 3.0.0 on the TV box, file `linux-armv7`. Development builds from 27 and 28 December 2026 on the mini PC and in the simulation.
+- **Builds:** release 3.0.0 on the TV box and Windows, files `linux-armv7` and `windows-amd64`. Against TorrServer on the mini PC and in the simulation, development builds from 27 and 28 December 2026. Boost and Mini were compared on 3.0.0; Mini for the TV box and Windows was built from the same code and is not in the release.
 
 Your numbers will differ; if you measure, please send them.
 
@@ -49,7 +55,7 @@ This repository holds two versions built from the same code. The download engine
 | Memory with no torrents | 4.7 MB | 3.5 MB |
 | What to download | the archive for your system or `torrserver-boost-3.0.0-docker-….tar.gz` | `torrserver-boost-mini-3.0.0-docker-….tar.gz`, Docker only for now |
 
-If unsure, take Boost: modules that are off do not run. We expect the load during playback to be the same, but have not compared Boost and Mini directly. Mini has not been run with Kodi yet.
+If unsure, take Boost: modules that are off do not run. The load during playback is the same, as the [measurements](#measurements) show. Mini has not been run with Kodi yet.
 
 ## Run
 
@@ -111,7 +117,7 @@ Since 27 December 2026 the server has been running in my home on one mini PC: Li
 - **Low-power computers and TV boxes.** They are why this project began, but so far there is only the simulation in the table and one TV box, a powerful one. We have not tested on cheap ones yet and make no promises.
 - **ARM:** the 32-bit Linux version was tested on one device, the TV box in the table. The 64-bit one was tested only in an emulator.
 - **Android:** on the TV box with a 32-bit system we ran the `linux-armv7` file. The `android-arm64` file has not been run on a real device. It is a command-line program, not an app.
-- **Windows** was tested through Wine.
+- **Windows:** on real Windows 11 the server was run on one computer, with an artificial torrent and without a real player. The rest was tested through Wine.
 - **Firefox, Safari and real phones.**
 - **Apps.** TorrServe, Lampa and Kodi add-ons were checked by their code and requests; the apps themselves were not run.
 - **Modules with real devices and services:** network discovery, DLNA, HTTPS and Media Station X on a TV, Telegram, Jackett, TMDB, transcoding with Lampa, WebDAV in Windows and macOS, AI assistants.
