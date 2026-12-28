@@ -1,65 +1,65 @@
 # TorrServer Boost
 
-[English](README.en.md)
+[Русский](README.ru.md)
 
-Смотрите торренты сразу, не дожидаясь загрузки: сервер качает раздачу и тут же отдаёт фильм плееру. Это [TorrServer](https://github.com/YouROK/TorrServer), написанный заново на Rust, чтобы меньше нагружать компьютер. Адреса и ответы те же, поэтому большинству приложений для TorrServer достаточно указать адрес нового сервера.
+Watch torrents right away instead of waiting for the download: the server fetches the torrent and streams the film to your player as it arrives. This is [TorrServer](https://github.com/YouROK/TorrServer) written from scratch in Rust to put less load on your computer. Addresses and responses are the same, so most apps made for TorrServer only need the new server's address.
 
-![Страница сервера: список раздач слева, открытая раздача справа](rust/docs/page-ru.png?raw=true)
+![The server's page: torrent list on the left, an open torrent on the right](rust/docs/page-en.png?raw=true)
 
-**Не открывайте порт сервера в интернет.** Сразу после установки он без пароля и пускает только домашнюю сеть.
+**Do not open the server's port to the internet.** Out of the box it has no password and lets in only your home network.
 
-## Замеры
+## Measurements
 
-| Где | Сервер | Старт | Перемотка | Остановки за прогон | Процессор, ядер | Память |
+| Where | Server | Start | Seeking | Stalls per run | CPU, cores | Memory |
 |---|---|---|---|---|---|---|
-| **Мини-ПК**, живые раздачи, кэш на диске | TorrServer | 10,8 с | 1,8 с | 1,4 с | 0,96 | 87 МБ |
-| | **Boost** | **4,6 с** | **1,3 с** | **0,1 с** | **0,32** | **14 МБ** |
-| **Четверть ядра**, имитация, кэш 64 МБ в памяти | TorrServer | 2,2 с | 7,0 с | 9,5 с | 0,22 | 294 МБ |
-| | **Boost Mini** | **1,3 с** | **1,1 с** | **нет** | **0,08** | **77 МБ** |
-| **Ядра в 8 раз медленнее**, имитация, кэш 64 МБ в памяти | TorrServer | 3,3 с | 8,3 с | 26,2 с | 0,16 | 292 МБ |
-| | **Boost Mini** | **0,9 с** | **1,0 с** | **нет** | **0,06** | **77 МБ** |
-| **Приставка Android**, ARM, живые раздачи, кэш 256 МБ в памяти | TorrServer | 16,3 с | 1,7 с | 6,3 с | 0,87 | 650 МБ |
-| | **Boost** | **4,6 с** | **1,4 с** | **нет** | **0,21** | **275 МБ** |
-| **Windows 11**, искусственная раздача внутри ПК, кэш 64 МБ в памяти | TorrServer | 3,0 с | 0,8 с | нет | 0,08 | 280 МБ |
-| | **Boost** | **2,6 с** | 0,8 с | нет | **0,04** | **74 МБ** |
+| **Mini PC**, live torrents, cache on disk | TorrServer | 10.8 s | 1.8 s | 1.4 s | 0.96 | 87 MB |
+| | **Boost** | **4.6 s** | **1.3 s** | **0.1 s** | **0.32** | **14 MB** |
+| **A quarter of a core**, simulated, 64 MB cache in memory | TorrServer | 2.2 s | 7.0 s | 9.5 s | 0.22 | 294 MB |
+| | **Boost Mini** | **1.3 s** | **1.1 s** | **none** | **0.08** | **77 MB** |
+| **Cores 8 times slower**, simulated, 64 MB cache in memory | TorrServer | 3.3 s | 8.3 s | 26.2 s | 0.16 | 292 MB |
+| | **Boost Mini** | **0.9 s** | **1.0 s** | **none** | **0.06** | **77 MB** |
+| **Android TV box**, ARM, live torrents, 256 MB cache in memory | TorrServer | 16.3 s | 1.7 s | 6.3 s | 0.87 | 650 MB |
+| | **Boost** | **4.6 s** | **1.4 s** | **none** | **0.21** | **275 MB** |
+| **Windows 11**, artificial torrent inside the PC, 64 MB cache in memory | TorrServer | 3.0 s | 0.8 s | none | 0.08 | 280 MB |
+| | **Boost** | **2.6 s** | 0.8 s | none | **0.04** | **74 MB** |
 
-**Boost и Mini при просмотре одинаковы: на мини-ПК, приставке и Windows разница по процессору, памяти и перемотке в пределах погрешности.**
+**Boost and Mini perform the same during playback: on the mini PC, the TV box and Windows, the differences in CPU, memory and seeking are within measurement error.**
 
-TorrServer — версия MatriX.152. Мини-ПК — Core i5-7260U, 8 пар прогонов. Приставка — Ugoos SK1 (Amlogic S5, 5 ядер), мощная, 3 пары прогонов. Фильмы на обоих — 77 и 103 Мбит/с. Windows — Core i5-12400, фильм 50 Мбит/с, 7 прогонов каждого сервера. Имитация — замедленный процессор сервера, а не настоящее устройство: искусственная раздача, фильм 88 Мбит/с, 2–3 прогона. Сравнивайте только соседние строки: условия разные, и кэш в памяти входит в столбец «Память».
+TorrServer is version MatriX.152. The mini PC is a Core i5-7260U: 8 pairs of runs. The TV box is a Ugoos SK1 (Amlogic S5, 5 cores), a powerful one: 3 pairs of runs. The films on both were 77 and 103 Mbit/s. The Windows PC is a Core i5-12400: a 50 Mbit/s film, 7 runs of each server. "Simulated" means a server CPU slowed down on purpose, not a real device: an artificial torrent, an 88 Mbit/s film, 2–3 runs. Compare neighbouring rows only: conditions differ, and a cache kept in memory is counted in the Memory column.
 
 <details>
-<summary>Подробнее о замерах</summary>
+<summary>More about the measurements</summary>
 
-- **Числа** — медианы, остановки — среднее на прогон. На мини-ПК, приставке и Windows старт считали от добавления раздачи, на имитации — от нажатия «смотреть», когда пиры уже подключены. Показ начинался, когда скачаны 20 МБ, а на имитации — две секунды фильма; перемотка — далеко вперёд или назад, до того же объёма, на Windows — до 5 МБ. Память — собственная память программы, наибольшая за прогон. На Windows это выделенная память (private bytes); рабочий набор (working set) в двух прогонах — 226 МБ у TorrServer и 80 МБ у Boost.
-- **Мини-ПК:** Linux, Docker, 2 ядра и потолок 350 Мбит/с каждому; кто первый, чередовалось; взяты пары, где у обоих серверов было в среднем не меньше 20 подключённых пиров. У обоих серверов были наши домашние настройки. Разброс старта большой: 7,1–19,8 с у TorrServer и 1,7–11,0 с у Boost.
-- **Приставка:** Android 14, 32-битная система, провод 1 Гбит/с, предел 50 пиров, подключено не меньше 20, экран выключен; кто первый, чередовалось. Фильм читал другой компьютер по сети, сама приставка его не показывала. Остановки у TorrServer были в двух прогонах из трёх, 7,4 и 11,5 с. Старт сильно зависит от раздачи: 6,6–25,9 с у TorrServer и 4,4–7,5 с у Boost.
-- **Windows:** раздача и сервер на одном компьютере, интернет не участвовал; 13 пиров отдавали, 12 молчали, все по TCP. Просмотр — по 25 секунд, память — по 5 прогонам из 7. С живыми раздачами эти строки не сравнивайте.
-- **Boost и Mini:** 7 пар на мини-ПК с тем же условием о пирах, 3 на приставке, по 7 прогонов на Windows. На живых раздачах медиана старта у Mini больше: 7,3 с против 4,2 на мини-ПК и 5,8 против 4,2 на приставке. Разброс внутри каждой версии больше этой разницы: на мини-ПК 1,6–12,4 с у Mini и 2,5–16,6 с у Boost.
-- **Имитация:** 50 пиров, все по uTP. На половине ядра и на ядрах впятеро медленнее без остановок обошлись оба сервера. Настоящее слабое устройство может тратить в 2–3 раза больше процессора, чем показала имитация.
-- **Сборки:** на приставке и Windows — выпуск 3.0.0, файлы `linux-armv7` и `windows-amd64`. Против TorrServer на мини-ПК и имитации — рабочие, от 27 и 28.12.2026. Boost и Mini сравнивали на 3.0.0; Mini для приставки и Windows собрана из того же кода, в выпуске её нет.
+- **The numbers** are medians; stalls are the average per run. On the mini PC, the TV box and Windows, start is counted from adding the torrent; in the simulation, from pressing "watch" with peers already connected. Playback began after 20 MB, or after two seconds of film in the simulation; seeking is a long jump, timed to the same amount, or to 5 MB on Windows. Memory is the program's own memory, the highest value in a run. On Windows it is private bytes; the working set, taken in two runs, was 226 MB for TorrServer and 80 MB for Boost.
+- **Mini PC:** Linux, Docker, 2 cores and a 350 Mbit/s cap for each server; they took turns going first; the pairs used are those where both servers had at least 20 connected peers on average. Both servers had our home settings. Start times vary widely: 7.1–19.8 s for TorrServer and 1.7–11.0 s for Boost.
+- **TV box:** Android 14, 32-bit system, 1 Gbit/s cable, a limit of 50 peers with at least 20 connected, screen off; the servers took turns going first. Another computer read the film over the network; the box itself did not play it. TorrServer stalled in two runs of three, for 7.4 and 11.5 s. Start depends heavily on the torrent: 6.6–25.9 s for TorrServer and 4.4–7.5 s for Boost.
+- **Windows:** the torrent and the server were on one computer, with no internet involved; 13 peers were sending and 12 were silent, all over TCP. Each run played 25 seconds; memory comes from 5 of the 7 runs. Do not compare these rows with live torrents.
+- **Boost and Mini:** 7 pairs on the mini PC under the same peer condition, 3 on the TV box, 7 runs each on Windows. With live torrents, Mini's median start was longer: 7.3 s against 4.2 on the mini PC and 5.8 against 4.2 on the TV box. The spread within each version is larger than that difference: on the mini PC, 1.6–12.4 s for Mini and 2.5–16.6 s for Boost.
+- **Simulation:** 50 peers, all using uTP. With half a core, and with cores five times slower, neither server stalled. A real low-power device may use 2–3 times more CPU than the simulation showed.
+- **Builds:** release 3.0.0 on the TV box and Windows, files `linux-armv7` and `windows-amd64`. Against TorrServer on the mini PC and in the simulation, development builds from 27 and 28 December 2026. Boost and Mini were compared on 3.0.0; Mini for the TV box and Windows was built from the same code and is not in the release.
 
-У вас числа будут другими; если измерите, пришлите.
+Your numbers will differ; if you measure, please send them.
 
 </details>
 
-## Boost или Mini
+## Boost or Mini
 
-В этом репозитории две версии из одного кода. Качалка в них одна и та же.
+This repository holds two versions built from the same code. The download engine is the same in both.
 
 | | Boost | Boost Mini |
 |---|---|---|
-| Кому | большинству | тем, кто смотрит через отдельный плеер и хочет только самое нужное |
-| Что внутри | всё из раздела «Что умеет» | сервер, веб-страница, пароль |
-| Чего нет | — | HTTPS, DLNA, поиска, субтитров и перекодирования в браузере, отметок «просмотрено» и места остановки в дополнениях Kodi, обнаружения в сети и остальных модулей |
-| Образ Docker | около 33 МБ | около 8,5 МБ |
-| Память без раздач | 4,7 МБ | 3,5 МБ |
-| Что скачать | архив для своей системы или `torrserver-boost-3.0.0-docker-….tar.gz` | `torrserver-boost-mini-3.0.0-docker-….tar.gz`, пока только Docker |
+| For whom | most people | those who watch in a separate player and want only the essentials |
+| What is inside | everything under "Features" | server, web page, password |
+| What is missing | — | HTTPS, DLNA, search, subtitles and transcoding in the browser, watched marks and resume positions in Kodi add-ons, network discovery and the other modules |
+| Docker image | about 33 MB | about 8.5 MB |
+| Memory with no torrents | 4.7 MB | 3.5 MB |
+| What to download | the archive for your system or `torrserver-boost-3.0.0-docker-….tar.gz` | `torrserver-boost-mini-3.0.0-docker-….tar.gz`, Docker only for now |
 
-Не знаете, что выбрать, — берите Boost: выключенные модули не запускаются. Нагрузка при просмотре одинаковая, это видно по [замерам](#замеры). С Kodi Mini ещё не запускали.
+If unsure, take Boost: modules that are off do not run. The load during playback is the same, as the [measurements](#measurements) show. Mini has not been run with Kodi yet.
 
-## Запуск
+## Run
 
-Файлы лежат на странице [выпусков](https://github.com/rustynail1355/torrserver-boost/releases). Обычному компьютеру нужен `amd64`, 64-битному ARM — `arm64`, старому 32-битному ARM — `armv7` (только архив, без Docker).
+Files are on the [releases](https://github.com/rustynail1355/torrserver-boost/releases) page. An ordinary computer needs `amd64`, 64-bit ARM needs `arm64`, older 32-bit ARM needs `armv7` (archive only, no Docker).
 
 **Docker:**
 
@@ -69,111 +69,111 @@ docker run -d --name torrserver --restart unless-stopped --log-opt max-size=10m 
   -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:3.0.0-amd64
 ```
 
-Для Mini замените в обеих командах `torrserver-boost` на `torrserver-boost-mini`, для ARM — `amd64` на `arm64`. Адрес `0.0.0.0:` перед портом не убирайте: без него Docker откроет порт и по IPv6, и чужой из интернета может показаться серверу домашним. Кэш на диске, переменные и обновление — в [описании образа](rust/docker/image/README.md).
+For Mini, replace `torrserver-boost` with `torrserver-boost-mini` in both commands; for ARM, replace `amd64` with `arm64`. Keep `0.0.0.0:` in front of the port: without it Docker opens the port over IPv6 too, and a stranger from the internet may look like a home device to the server. Disk cache, variables and updating are covered in the [image guide](rust/docker/image/README.en.md).
 
-**Linux:** распакуйте архив и запустите. Устанавливать ничего не нужно.
+**Linux:** unpack the archive and run it. There is nothing to install.
 
 ```sh
 mkdir -p ~/torrserver
 ./torrserver --path ~/torrserver
 ```
 
-**Windows:** распакуйте архив и запустите `torrserver.exe --path C:\torrserver`. Программа без цифровой подписи, поэтому Windows может предупредить, а антивирус — принять её за вредную: с одной из прежних сборок так поступил Kaspersky. Сверить файл можно по `SHA256SUMS` на странице выпуска.
+**Windows:** unpack the archive and run `torrserver.exe --path C:\torrserver`. The program is not digitally signed, so Windows may warn you and an antivirus may take it for malware: Kaspersky did that to one of our earlier builds. You can check the file against `SHA256SUMS` on the release page.
 
-Откройте `http://localhost:8090`, а с другого устройства — `http://адрес-компьютера:8090`. Этот же адрес впишите в приложение вместо адреса TorrServer.
+Open `http://localhost:8090`, or `http://computer-address:8090` from another device. Put the same address into your app in place of TorrServer's.
 
-## Что умеет
+## Features
 
-- Несколько раздач и плееров сразу, перемотка, предзагрузка, magnet и файлы .torrent, плейлисты, отметки «просмотрено».
-- Кэш в памяти или на диске.
-- Скорость по запасу, если включить: пока впереди плеера скачано мало, качает быстро, потом плавно снижает. Правила задаёте вы.
-- Веб-страница на русском и английском: раздачи, просмотр в браузере, настройки с подсказками, проверка скорости.
-- **Включено сразу:** субтитры из раздачи, сведения о дорожках, обнаружение в домашней сети (приложения сами находят сервер), запрет сайтов (страницы из вашего списка не смогут обращаться к серверу).
-- **Включается по желанию:** пароль, HTTPS, DLNA, бот Telegram, поиск Rutor, Jackett и Prowlarr, постеры TMDB, приложение Media Station X для телевизора, сетевая папка WebDAV, папка на диске Linux, папка с .torrent, перекодирование для браузеров, доступ для ИИ-помощников, описание API.
+- Several torrents and players at once, seeking, preload, magnet links and .torrent files, playlists, watched marks.
+- Cache in memory or on disk.
+- Speed that follows the buffer, if you turn it on: downloads fast while little is buffered ahead of the player, then eases off. You set the rules.
+- Web page in English and Russian: torrents, playback in the browser, settings with hints, a speed test.
+- **On from the start:** subtitles from the torrent, track information, discovery on the home network (apps find the server by themselves), site blocking (pages on your list cannot reach the server).
+- **Optional:** password, HTTPS, DLNA, Telegram bot, search in Rutor, Jackett and Prowlarr, TMDB posters, the Media Station X app for TVs, WebDAV network folder, a folder on a Linux disk, a watched folder for .torrent files, transcoding for browsers, access for AI assistants, API description.
 
-Для сведений о дорожках нужна программа `ffprobe`, для перекодирования — `ffmpeg`. В образе Docker полной версии они уже есть.
+Track information needs `ffprobe`, transcoding needs `ffmpeg`. The Docker image of the full version already has both.
 
-## Чем отличается от TorrServer
+## Differences from TorrServer
 
-Мы сверяли функции с MatriX.152, запуская два сервера рядом. Почти всё совпадает, кроме этого:
+We compared features with MatriX.152 by running the two servers side by side. Almost everything matches, except:
 
-- **Раздачи и отметки не переносятся.** Базу `config.db` сервер не читает и не меняет.
-- **Доступ строже.** Без настройки пускает только домашнюю сеть, другие сети — строка `allow` в разделе `[server]` файла `torrserver.conf`. Чужие сайты, открытые в браузере, не могут менять настройки и удалять раздачи, но видеть список и добавлять раздачи могут: на этом работают приложения вроде Lampa. Через сервер такой сайт может обратиться и к устройствам в вашей домашней сети, а если включён поиск Jackett, увидеть его ключ.
-- **Закрытые раздачи** (с трекеров по регистрации) не ищутся в DHT, общей сети поиска пиров: некоторые трекеры за это блокируют. Молчит трекер — пиров не будет.
-- **Перекодирует `ffmpeg`,** а не GStreamer.
-- **Отметки «просмотрено» хранятся 30 дней.** Срок меняется, 0 — бессрочно.
-- **Бот Telegram** с пустым списком разрешённых людей отвечает только на `/id`.
-- **Папка с .torrent** в Docker сама не включается.
-- **Два языка страницы** вместо семи.
-- **Нет** установщиков, службы systemd и образа Docker для 32-битного ARM.
-- **Номер версии свой.** Некоторые приложения его не узнают: TorrServer Adder и Melange не подключаются, TorrServe на Android прячет часть функций. Для них включите на странице `as_torrserver`, и сервер назовётся обычным TorrServer.
+- **Torrents and watched marks are not carried over.** The server neither reads nor changes `config.db`.
+- **Access is stricter.** By default only the home network is let in; add others with the `allow` line in the `[server]` section of `torrserver.conf`. Other websites open in your browser cannot change settings or delete torrents, but they can see the list and add torrents: apps like Lampa rely on that. Through the server such a website can also reach devices on your home network and, if Jackett search is on, see its key.
+- **Private torrents** (from trackers that require registration) are not looked up in DHT, the shared network for finding peers: some trackers ban people for that. If the tracker is silent, there will be no peers.
+- **Transcoding uses `ffmpeg`,** not GStreamer.
+- **Watched marks are kept for 30 days.** You can change that; 0 means forever.
+- **The Telegram bot** answers only `/id` while its list of allowed people is empty.
+- **The watched .torrent folder** is not turned on by itself in Docker.
+- **The page has two languages** instead of seven.
+- **There are no** installers, no systemd service and no Docker image for 32-bit ARM.
+- **The version number is our own.** Some apps do not recognise it: TorrServer Adder and Melange do not connect, TorrServe on Android hides some features. For them, turn on `as_torrserver` on the page and the server will call itself a regular TorrServer.
 
-Журнал, `--help` и пояснения в файле настроек пока только на русском.
+The log, `--help` and the comments in the settings file are in Russian for now.
 
-## Что ещё не проверено
+## Not tested yet
 
-С 27.12.2026 сервер работает у меня дома на одном мини-ПК: Linux, Docker, Kodi на телевизоре. Страница проверена в Chrome. Остальное ждёт вас:
+Since 27 December 2026 the server has been running in my home on one mini PC: Linux, Docker, Kodi on a TV. The page has been tested in Chrome. The rest is waiting for you:
 
-- **Слабые компьютеры и приставки.** Ради них всё и начиналось, но пока есть только имитация из таблицы и одна приставка, причём мощная. На дешёвых мы ещё не проверяли и обещать не будем.
-- **ARM:** 32-битная версия для Linux проверена на одном устройстве, приставке из таблицы. 64-битная — только в эмуляторе.
-- **Android:** на приставке с 32-битной системой запускали файл `linux-armv7`. Файл `android-arm64` на настоящем устройстве не запускали. Это программа для командной строки, а не приложение.
-- **Windows:** на настоящей Windows 11 запускали на одном компьютере, с искусственной раздачей и без настоящего плеера. Остальное проверено через Wine.
-- **Firefox, Safari, настоящие телефоны.**
-- **Приложения.** TorrServe, Lampa и дополнения Kodi проверены по их коду и запросам, сами приложения не запускали.
-- **Модули на настоящих устройствах и сервисах:** обнаружение в сети, DLNA, HTTPS и Media Station X на телевизоре, Telegram, Jackett, TMDB, перекодирование с Lampa, WebDAV в Windows и macOS, ИИ-помощники.
+- **Low-power computers and TV boxes.** They are why this project began, but so far there is only the simulation in the table and one TV box, a powerful one. We have not tested on cheap ones yet and make no promises.
+- **ARM:** the 32-bit Linux version was tested on one device, the TV box in the table. The 64-bit one was tested only in an emulator.
+- **Android:** on the TV box with a 32-bit system we ran the `linux-armv7` file. The `android-arm64` file has not been run on a real device. It is a command-line program, not an app.
+- **Windows:** on real Windows 11 the server was run on one computer, with an artificial torrent and without a real player. The rest was tested through Wine.
+- **Firefox, Safari and real phones.**
+- **Apps.** TorrServe, Lampa and Kodi add-ons were checked by their code and requests; the apps themselves were not run.
+- **Modules with real devices and services:** network discovery, DLNA, HTTPS and Media Station X on a TV, Telegram, Jackett, TMDB, transcoding with Lampa, WebDAV in Windows and macOS, AI assistants.
 
-Если у раздачи один-два пира, фильм может не пойти или вставать.
+If a torrent has only one or two peers, the film may not start or may stall.
 
-## Чем вдохновлялись
+## What inspired us
 
-**Прежде всего [TorrServer](https://github.com/YouROK/TorrServer)** (GPL-3.0). Его написали [YouROK](https://github.com/YouROK), [tsynik](https://github.com/tsynik) и участники проекта. Им спасибо: и сама идея, и всё, как сервер разговаривает с приложениями, — оттуда. Толчком стало то, что на слабых компьютерах он не всегда работает хорошо. Захотелось делать то же самое, тратя меньше. Так появился Boost.
+**First of all, [TorrServer](https://github.com/YouROK/TorrServer)** (GPL-3.0), written by [YouROK](https://github.com/YouROK), [tsynik](https://github.com/tsynik) and contributors. Our thanks to them: the idea itself and the whole way the server talks to apps come from there. What set this project off was that TorrServer does not always run well on low-power computers. I wanted to do the same job with less. That is how Boost began.
 
-| Проект | Лицензия | Что он дал |
+| Project | License | What it gave us |
 |---|---|---|
-| [TorrServer](https://github.com/YouROK/TorrServer) | GPL-3.0 | образец поведения: адреса, ответы, настройки, правила поиска, команды бота |
-| [anacrolix/torrent](https://github.com/anacrolix/torrent) | MPL-2.0 | качалка внутри TorrServer. Начинали с неё: искали, на что уходит процессор, и по этим замерам написали свою |
-| [libtorrent](https://github.com/arvidn/libtorrent) | BSD-3-Clause | ориентир, сколько процессора может тратить качалка, и «чужой» клиент для проверки совместимости |
-| [Описания протокола BitTorrent](https://www.bittorrent.org/beps/bep_0000.html) | — | как устроены DHT, uTP, обмен с пирами и трекерами |
+| [TorrServer](https://github.com/YouROK/TorrServer) | GPL-3.0 | the model for behaviour: addresses, responses, settings, search rules, bot commands |
+| [anacrolix/torrent](https://github.com/anacrolix/torrent) | MPL-2.0 | the download engine inside TorrServer. We started with it, measured where the CPU time went, and used that to write our own |
+| [libtorrent](https://github.com/arvidn/libtorrent) | BSD-3-Clause | a reference for how much CPU a download engine can use, and a "foreign" client for compatibility checks |
+| [BitTorrent protocol documents](https://www.bittorrent.org/beps/bep_0000.html) | — | how DHT, uTP and the exchange with peers and trackers work |
 
-**Чужое внутри программы.** Кода TorrServer на Go здесь нет. Из него взяты файлами значки страницы и DLNA, логотип для Media Station X и страница описания API ([Swagger UI](https://github.com/swagger-api/swagger-ui), Apache-2.0); описания DLNA и инструментов для ИИ-помощников повторяют его ответы. Библиотеки Rust и их лицензии перечислены в `THIRD-PARTY.txt` рядом с программой. В образе Docker лежит BusyBox, в полной версии ещё `ffmpeg` с x264 и `ffprobe`; их лицензии — внутри образа, исходники приложены к выпуску.
+**Other people's work inside the program.** There is no TorrServer Go code here. The files taken from it are the page and DLNA icons, the Media Station X logo and the API description page ([Swagger UI](https://github.com/swagger-api/swagger-ui), Apache-2.0); the DLNA descriptions and the AI assistant tool descriptions repeat its responses. Rust libraries and their licenses are listed in `THIRD-PARTY.txt` next to the program. The Docker image contains BusyBox, and the full version also has `ffmpeg` with x264 and `ffprobe`; their licenses are inside the image and their sources are attached to the release.
 
-## Написано ИИ
+## Written by AI
 
-Код почти на 100 % написал ИИ (Claude) по моим заданиям; решения принимал я. Ответы сервера сверяются с TorrServer автоматическими тестами. Отдельное ревью кода тоже делал ИИ, независимый программист код не проверял. Учитывайте это, когда решаете, доверять ли программе.
+Almost 100% of the code was written by AI (Claude) from my assignments; the decisions were mine. The server's responses are compared with TorrServer's by automated tests. A separate code review was also done by AI; no independent programmer has checked the code. Keep that in mind when deciding whether to trust the program.
 
-## Обратная связь
+## Feedback
 
-Я рад любой обратной связи и критике: и «не работает», и «сделано неправильно», и «у меня быстрее на TorrServer». Пишите в [Issues](https://github.com/rustynail1355/torrserver-boost/issues) на русском или английском.
+I welcome any feedback and criticism: "it doesn't work", "this is done wrong" and "TorrServer is faster for me" included. Write in [Issues](https://github.com/rustynail1355/torrserver-boost/issues), in English or Russian.
 
-Если что-то сломалось, приложите:
-- версию сервера, систему и устройство;
-- приложение или плеер;
-- что делали и что увидели;
-- строки журнала за это время. Сначала уберите из них личное: названия раздач, адреса, ключи.
+If something broke, please include:
+- the server version, system and device;
+- the app or player;
+- what you did and what you saw;
+- the log lines from that time. Remove anything personal first: torrent names, addresses, keys.
 
-TorrServer Boost — отдельный проект. Авторы TorrServer за него не отвечают, с вопросами о нём к ним не обращайтесь.
+TorrServer Boost is a separate project. TorrServer's authors are not responsible for it; please do not take questions about it to them.
 
-## Безопасность и ответственность
+## Security and responsibility
 
-- Пароль и HTTPS есть, но выключены; в Mini только пароль. Страница предложит задать пароль при первом входе.
-- Даже с паролем не открывайте порт 8090 в интернет: без HTTPS пароль идёт открытым текстом, а Docker и прокси могут показать серверу чужого как домашнего.
-- Пароль закрывает не всё: уже добавленные раздачи плеер открывает без него, DLNA его тоже не спрашивает.
-- Сервер просит роутер открыть порт для пиров, чтобы качать быстрее. Это другой порт, не 8090. Выключается строкой `upnp = no` в разделе `[peers]`.
-- В программе нет ни фильмов, ни каталога. Как любой торрент-клиент, она раздаёт другим то, что скачала; выключить это можно строкой `upload = no` в `[peers]`, но тогда многие перестанут отдавать и вам. За то, что вы смотрите и раздаёте, отвечаете вы.
+- Password and HTTPS are there but off; Mini has only the password. The page offers to set a password on the first visit.
+- Do not open port 8090 to the internet even with a password: without HTTPS the password travels as plain text, and Docker or a proxy can make a stranger look like a home device.
+- The password does not cover everything: players open torrents already on the list without it, and DLNA does not ask for it either.
+- The server asks your router to open a port for peers so that downloads are faster. This is a different port, not 8090. Turn it off with `upnp = no` in the `[peers]` section.
+- The program contains no films and no catalogue. Like any torrent client, it uploads what it has downloaded to others; you can turn that off with `upload = no` in `[peers]`, but then many peers will stop sending to you. You are responsible for what you watch and share.
 
-## Подпись программы (Code signing policy)
+## Code signing policy
 
-Выпуски пока не подписаны. Как будет устроена подпись файла для Windows, кто её одобряет и к каким серверам обращается программа — в [правилах подписи](rust/docs/code-signing.md) (на английском).
+Releases are not signed yet. How the Windows file will be signed, who approves it and which servers the program contacts: [code signing policy](rust/docs/code-signing.md).
 
-## Подробнее
+## More
 
-| Файл | Что в нём |
+| File | Contents |
 |---|---|
-| [rust/torrserver.conf.example](rust/torrserver.conf.example) | все настройки с пояснениями |
-| [rust/docker/image/README.md](rust/docker/image/README.md) | образ Docker |
-| [rust/README.md](rust/README.md) | как собрать и как устроен код |
-| [rust/CHANGELOG.md](rust/CHANGELOG.md) | что изменилось |
+| [rust/torrserver.conf.example](rust/torrserver.conf.example) | every setting explained (in Russian) |
+| [rust/docker/image/README.en.md](rust/docker/image/README.en.md) | Docker image |
+| [rust/README.md](rust/README.md) | building and code layout (in Russian) |
+| [rust/CHANGELOG.md](rust/CHANGELOG.md) | changes (in Russian) |
 
-## Лицензия
+## License
 
-GPL-3.0, как у TorrServer. Текст — в [LICENSE](LICENSE).
+GPL-3.0, like TorrServer. See [LICENSE](LICENSE).

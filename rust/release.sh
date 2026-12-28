@@ -60,7 +60,7 @@ for f in linux-amd64 linux-arm64 linux-armv7 windows-amd64 android-arm64; do
   cp "out/torrserver-$f$ext" "$dir/torrserver$ext"
   cp ../LICENSE out/licenses/THIRD-PARTY.txt out/licenses/SOURCE.txt torrserver.conf.example "$dir/"
   # Рядом с программой папки rust нет: образец настроек лежит тут же, остальное — в репозитории.
-  for r in README.md README.en.md; do
+  for r in README.md README.ru.md; do
     sed -e 's#\[rust/torrserver\.conf\.example\](rust/#[torrserver.conf.example](#' -e "s#](rust/#](${repo:-https://example.invalid}/blob/v${num%%-*}/rust/#g" "../$r" > "$dir/$r"
   done
   if [ -n "$ext" ]; then python3 -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2], sys.argv[3])' "$dir" "$OUT" "$name"
@@ -70,7 +70,7 @@ done
 for img in torrserver-boost torrserver-boost-mini; do for arch in amd64 arm64; do docker save "$img:$short-$arch" | gzip > "$OUT/$img-$short-docker-$arch.tar.gz"; done; done
 # Исходники сервера без замороженного форка на Go и порядков стенда. VERSION заменяет git: из архива собирается та же версия.
 git -C .. archive --prefix="torrserver-boost-$short/" --add-virtual-file="torrserver-boost-$short/rust/VERSION:$num $commit" \
-  -o "$PWD/$OUT/torrserver-boost-$short-source.tar.gz" HEAD -- LICENSE README.md README.en.md .gitignore .github rust ':!rust/STAND.md'
+  -o "$PWD/$OUT/torrserver-boost-$short-source.tar.gz" HEAD -- LICENSE README.md README.ru.md .gitignore .github rust ':!rust/STAND.md'
 # Библиотеки Rust, вшитые в программу: crates.io может быть недоступен.
 docker run --rm --init -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/.cargo-home -v "$PWD":/src -w /src torrserver-boost-build \
   sh -c 'rm -rf out/vendor && cargo vendor -q --locked --versioned-dirs out/vendor >/dev/null && tar -C out --owner=0 --group=0 -czf out/release/sources/rust-libraries.tar.gz vendor && rm -rf out/vendor'
