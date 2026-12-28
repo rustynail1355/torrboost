@@ -1,0 +1,10 @@
+[package]
+name = "ts-module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ts-contract.workspace = true
+ts-http.workspace = true
+ts-sys.workspace = true

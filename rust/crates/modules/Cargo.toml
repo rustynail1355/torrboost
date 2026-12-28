@@ -1,0 +1,57 @@
+[package]
+name = "ts-modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Каждый модуль — свой признак сборки: `--no-default-features` собирает сервер без модулей.
+[features]
+default = ["api_docs", "discovery", "dlna", "fuse", "https", "mcp", "mediainfo", "msx", "search_rutor", "search_torznab", "sitefilter", "subtitles", "telegram", "tmdb", "transcode", "viewed", "watch_folder", "web", "webdav"]
+api_docs = ["dep:ts-mod-api-docs"]
+discovery = ["dep:ts-mod-discovery"]
+dlna = ["dep:ts-mod-dlna"]
+fuse = ["dep:ts-mod-fuse"]
+https = ["dep:ts-mod-https"]
+mcp = ["dep:ts-mod-mcp"]
+mediainfo = ["dep:ts-mod-mediainfo"]
+msx = ["dep:ts-mod-msx"]
+search_rutor = ["dep:ts-mod-rutor"]
+search_torznab = ["dep:ts-mod-torznab"]
+# Код в крейте `server`: без признака он в программу не входит.
+sitefilter = []
+subtitles = ["dep:ts-mod-subtitles"]
+telegram = ["dep:ts-mod-telegram"]
+tmdb = ["dep:ts-mod-tmdb"]
+transcode = ["dep:ts-mod-transcode"]
+viewed = []
+watch_folder = ["dep:ts-mod-watch-folder"]
+web = ["dep:flate2", "dep:serde_json", "dep:sha2", "dep:zopfli"]
+webdav = ["dep:ts-mod-webdav"]
+
+# Только для сборки страницы, в программу не входят.
+[build-dependencies]
+serde_json = { workspace = true, optional = true }
+sha2 = { version = "0.10", optional = true }
+zopfli = { version = "0.8", default-features = false, features = ["gzip", "std"], optional = true }
+
+[dependencies]
+ts-module.workspace = true
+ts-http.workspace = true
+ts-mod-api-docs = { workspace = true, optional = true }
+ts-mod-discovery = { workspace = true, optional = true }
+ts-mod-dlna = { workspace = true, optional = true }
+ts-mod-fuse = { workspace = true, optional = true }
+ts-mod-https = { workspace = true, optional = true }
+ts-mod-mcp = { workspace = true, optional = true }
+ts-mod-mediainfo = { workspace = true, optional = true }
+ts-mod-msx = { workspace = true, optional = true }
+ts-mod-rutor = { workspace = true, optional = true }
+ts-mod-subtitles = { workspace = true, optional = true }
+ts-mod-telegram = { workspace = true, optional = true }
+ts-mod-tmdb = { workspace = true, optional = true }
+ts-mod-torznab = { workspace = true, optional = true }
+ts-mod-transcode = { workspace = true, optional = true }
+ts-mod-watch-folder = { workspace = true, optional = true }
+ts-mod-webdav = { workspace = true, optional = true }
+flate2 = { version = "1", optional = true }
+serde_json = { workspace = true, optional = true }

@@ -1,0 +1,17 @@
+[package]
+name = "ts-mod-rutor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль search_rutor: поиск по базе Rutor, база лежит на диске"
+
+[dependencies]
+ts-sys.workspace = true
+ts-contract.workspace = true
+ts-names.workspace = true
+ts-module.workspace = true
+ts-http.workspace = true
+flate2 = "1"
+serde.workspace = true
+serde_json.workspace = true
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }

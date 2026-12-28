@@ -1,0 +1,13 @@
+[package]
+name = "ts-mod-webdav"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль webdav: раздачи как сетевая папка"
+
+[dependencies]
+httpdate.workspace = true
+ts-contract.workspace = true
+ts-http.workspace = true
+ts-module.workspace = true
+ts-tree.workspace = true

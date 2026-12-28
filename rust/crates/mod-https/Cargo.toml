@@ -1,0 +1,20 @@
+[package]
+name = "ts-mod-https"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль https: второй порт с шифрованием и свой сертификат"
+
+[dependencies]
+ts-http.workspace = true
+ts-module.workspace = true
+ts-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Те же, что у качалки: второй криптографии в программе нет.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+ts-contract.workspace = true

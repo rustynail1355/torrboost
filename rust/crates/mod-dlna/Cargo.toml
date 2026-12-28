@@ -1,0 +1,14 @@
+[package]
+name = "ts-mod-dlna"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль dlna: телевизоры видят раздачи без приложения"
+
+[dependencies]
+ts-allow.workspace = true
+ts-contract.workspace = true
+ts-http.workspace = true
+ts-lan.workspace = true
+ts-module.workspace = true
+ts-sys.workspace = true

@@ -1,0 +1,6 @@
+[package]
+name = "ts-allow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Кого пускать: разбор строки allow и проверка адреса"

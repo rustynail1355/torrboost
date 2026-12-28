@@ -1,0 +1,15 @@
+[package]
+name = "ts-mod-discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль discovery: приложения сами находят сервер в домашней сети"
+
+[dependencies]
+ts-lan.workspace = true
+ts-module.workspace = true
+ts-sys.workspace = true
+
+[dev-dependencies]
+ts-contract.workspace = true
+ts-http.workspace = true

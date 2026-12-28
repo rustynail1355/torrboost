@@ -1,0 +1,15 @@
+*
+!docker/image/*.sh
+!docker/image/LICENSE.md
+!docker/image/LICENSE.mini.md
+!out/torrserver-mini.conf
+!out/torrserver-mini-linux-*
+!docker/busybox/getconf.c
+!torrserver.conf.example
+!out/licenses/*
+!out/torrserver-linux-amd64
+!out/torrserver-linux-arm64
+!out/ffprobe/ffprobe-linux-*
+!out/ffprobe/licenses/*
+!out/ffmpeg/ffmpeg-linux-*
+!out/ffmpeg/licenses/*

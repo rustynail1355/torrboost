@@ -1,0 +1,26 @@
+[package]
+name = "torrserver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# `full` — TorrServer Boost, `mini` — Boost Mini: сервер, веб-страница и пароль (`./build.sh mini`).
+[features]
+default = ["full"]
+full = ["ts-modules/default"]
+mini = ["ts-modules/web"]
+
+[dependencies]
+ts-allow.workspace = true
+ts-sys.workspace = true
+ts-contract.workspace = true
+ts-names.workspace = true
+ts-conf.workspace = true
+ts-store.workspace = true
+ts-http.workspace = true
+ts-engine.workspace = true
+ts-module.workspace = true
+ts-modules.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+miniz_oxide = { version = "0.9", features = ["with-alloc"] }

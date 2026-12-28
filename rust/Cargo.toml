@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[workspace.metadata.release]
+# Адрес публичного репозитория: он попадает в SOURCE.txt, в метку образа и в ссылки README из архивов.
+repository = "https://github.com/rustynail1355/torrserver-boost"
+
+[workspace.dependencies]
+ts-sys = { path = "crates/sys" }
+ts-allow = { path = "crates/allow" }
+ts-contract = { path = "crates/contract" }
+ts-conf = { path = "crates/conf" }
+ts-store = { path = "crates/store" }
+ts-client = { path = "crates/client" }
+ts-http = { path = "crates/http" }
+ts-module = { path = "crates/module" }
+ts-names = { path = "crates/names" }
+# Набор модулей выбирает программа, крейт `server`.
+ts-modules = { path = "crates/modules", default-features = false }
+ts-engine = { path = "crates/engine" }
+ts-feed = { path = "crates/feed" }
+ts-lan = { path = "crates/lan" }
+ts-tree = { path = "crates/tree" }
+ts-mod-api-docs = { path = "crates/mod-api-docs" }
+ts-mod-discovery = { path = "crates/mod-discovery" }
+ts-mod-dlna = { path = "crates/mod-dlna" }
+ts-mod-fuse = { path = "crates/mod-fuse" }
+ts-mod-https = { path = "crates/mod-https" }
+ts-mod-mcp = { path = "crates/mod-mcp" }
+ts-mod-mediainfo = { path = "crates/mod-mediainfo" }
+ts-mod-msx = { path = "crates/mod-msx" }
+ts-mod-rutor = { path = "crates/mod-rutor" }
+ts-mod-subtitles = { path = "crates/mod-subtitles" }
+ts-mod-telegram = { path = "crates/mod-telegram" }
+ts-mod-tmdb = { path = "crates/mod-tmdb" }
+ts-mod-torznab = { path = "crates/mod-torznab" }
+ts-mod-transcode = { path = "crates/mod-transcode" }
+ts-mod-watch-folder = { path = "crates/mod-watch-folder" }
+ts-mod-webdav = { path = "crates/mod-webdav" }
+httparse = { version = "1", default-features = false, features = ["std"] }
+httpdate = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = { version = "0.6", features = ["all"] }
+
+# Без оптимизации сжатие ссылки кладёт на стек по нескольку копий своих буферов, больше 256 КБ, и отладочный сервер
+# падает на добавлении раздачи. С ней копий нет.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# Не abort: ошибка в одном запросе или модуле закрывает его поток, а не весь сервер.
+panic = "unwind"

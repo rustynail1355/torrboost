@@ -1,0 +1,18 @@
+[package]
+name = "ts-mod-torznab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль search_torznab: поиск через Jackett и Prowlarr"
+
+[dependencies]
+ts-client.workspace = true
+ts-module.workspace = true
+ts-sys.workspace = true
+ts-http.workspace = true
+httpdate.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ts-contract.workspace = true

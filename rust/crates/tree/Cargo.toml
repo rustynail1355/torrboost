@@ -1,0 +1,10 @@
+[package]
+name = "ts-tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Раздачи как дерево папок: общее для модулей webdav и fuse"
+
+[dependencies]
+ts-contract.workspace = true
+ts-module.workspace = true

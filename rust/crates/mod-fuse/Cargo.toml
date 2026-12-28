@@ -1,0 +1,12 @@
+[package]
+name = "ts-mod-fuse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль fuse: раздачи как папка на диске, только Linux"
+
+[dependencies]
+ts-contract.workspace = true
+ts-module.workspace = true
+ts-sys.workspace = true
+ts-tree.workspace = true

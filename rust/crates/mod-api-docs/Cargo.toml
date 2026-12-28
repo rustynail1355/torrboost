@@ -1,0 +1,12 @@
+[package]
+name = "ts-mod-api-docs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль api_docs: страница с описанием адресов сервера"
+
+[dependencies]
+ts-module.workspace = true
+ts-http.workspace = true
+flate2 = "1"
+serde_json.workspace = true

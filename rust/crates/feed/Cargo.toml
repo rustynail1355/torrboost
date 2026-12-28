@@ -1,0 +1,12 @@
+[package]
+name = "ts-feed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Запуск ffprobe и ffmpeg над файлом раздачи: файл с временного порта, прочие адреса закрыты"
+
+[dependencies]
+ts-sys.workspace = true
+ts-contract.workspace = true
+ts-module.workspace = true
+ts-http.workspace = true

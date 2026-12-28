@@ -1,0 +1,19 @@
+[package]
+name = "ts-mod-telegram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль telegram: управление сервером через своего бота"
+
+[dependencies]
+ts-client.workspace = true
+ts-contract.workspace = true
+ts-lan.workspace = true
+ts-module.workspace = true
+ts-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+
+[dev-dependencies]
+ts-http.workspace = true

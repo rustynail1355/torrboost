@@ -1,0 +1,2 @@
+# Концы строк всегда LF: в копии из Git для Windows иначе не запускается build.sh.
+* text=auto eol=lf

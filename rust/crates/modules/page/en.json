@@ -1,0 +1,830 @@
+{
+ "_": "English",
+ "torrents": "Torrents",
+ "settings": "Settings",
+ "modules": "Modules",
+ "add": "Add",
+ "file": ".torrent file",
+ "ph": "Magnet link or .torrent address",
+ "phs": "Magnet link or film title",
+ "addh": "Paste a magnet, a hash or a .torrent address and press Add. With a search module on, you can type a title instead: results from your trackers will appear.",
+ "filters": "Find a setting",
+ "filtert": "Find a torrent",
+ "none": "Nothing found",
+ "empty": "Pick a torrent on the left",
+ "watch": "Watch",
+ "link": "Link",
+ "playlist": "Playlist",
+ "close": "Close",
+ "del": "Delete",
+ "sure": "Really delete?",
+ "early": "Preload",
+ "seen": "Watched",
+ "rest": "not open",
+ "speed": "Speed",
+ "peers": "Peers",
+ "ahead": "Buffered",
+ "cache": "Cache",
+ "files": "Files",
+ "acth": "Playlist opens all files in VLC or Kodi. Magnet is a link to the torrent itself. Close disconnects peers and keeps the torrent in the list. Delete removes it together with its cache.",
+ "fileh": "Link copies the address for your player. Preload fetches the beginning of the file so the film starts at once. The checkbox marks it as watched.",
+ "hint": "Hint",
+ "hints": "Show all hints",
+ "def": "Default",
+ "infile": "In file",
+ "save": "Save",
+ "yes": "yes",
+ "no": "no",
+ "boot": "after restart",
+ "saved": "Saved",
+ "copied": "Copied",
+ "added": "Added",
+ "deleted": "Deleted",
+ "notlink": "This is not a link. To search by title, turn on a search module.",
+ "found": "Found on trackers",
+ "webask": "This page will stop opening; you can only bring it back in the file.",
+ "stop": "Shut down the server",
+ "page": "This page",
+ "lang": "Language",
+ "dark": "Dark",
+ "mem": "memory",
+ "unset": "not set",
+ "g": {
+  "server": "Server",
+  "speed": "Speed",
+  "cache": "Cache",
+  "cpu": "Processor",
+  "peers": "Peers",
+  "trackers": "Trackers",
+  "network": "Network",
+  "urgent": "Urgent blocks",
+  "log": "Log",
+  "expert": "Fine tuning",
+  "known_peers": "Known peers"
+ },
+ "m": {
+  "web": [
+   "Web page",
+   "This page. While it is closed, the server spends nothing on it."
+  ],
+  "viewed": [
+   "Watched marks",
+   "Shows which episodes you have seen. Works in Lampa and TorrServe too."
+  ],
+  "discovery": [
+   "Network discovery",
+   "Apps find the server by themselves, no address needed."
+  ],
+  "subtitles": [
+   "External subtitles",
+   "Lampa gets subtitles found inside the torrent."
+  ],
+  "mediainfo": [
+   "Track details",
+   "Codec, audio and duration, for apps that ask for them. Not needed for playback: the player finds the tracks itself. Needs ffprobe: the Docker image has it, on other systems install it yourself."
+  ],
+  "sitefilter": [
+   "Site blocking",
+   "Rejects requests coming from listed websites."
+  ],
+  "dlna": [
+   "DLNA",
+   "A TV sees the server without any app. Announces itself every 30 seconds."
+  ],
+  "search_torznab": [
+   "Search: Jackett, Prowlarr",
+   "Searches your trackers by title. Costs something only while searching."
+  ],
+  "search_rutor": [
+   "Search: Rutor",
+   "Searches the Rutor database. Uses almost no memory; the database takes about 280 MB on disk. It is downloaded when first enabled, so search starts working in a minute or two."
+  ],
+  "transcode": [
+   "Video transcoding",
+   "For browsers that cannot play the sound or the format of the film. Needs ffmpeg: the Docker image has it, on other systems install it yourself. Sound is easy, video is very heavy on the processor."
+  ],
+  "password": [
+   "Passwords",
+   "Needed if the server is reachable from outside your home. Kodi, remotes and apps will need them too."
+  ],
+  "https": [
+   "HTTPS",
+   "Encrypts the connection without a separate proxy. Opens a second port, no restart needed."
+  ],
+  "watch_folder": [
+   ".torrent folder",
+   "Drop a file into the folder and the torrent appears in the list."
+  ],
+  "webdav": [
+   "Network folder (WebDAV)",
+   "Torrents open as a read-only folder at /dav."
+  ],
+  "fuse": [
+   "Torrent folder (FUSE)",
+   "Torrents appear as files in a folder on this computer. Linux only. Set the folder in the settings file first."
+  ],
+  "telegram": [
+   "Telegram bot",
+   "Add torrents and control the server by messaging a bot. Enter the bot token first."
+  ],
+  "mcp": [
+   "Access for AI (MCP)",
+   "An AI assistant can search, add and delete torrents. The address is /mcp."
+  ],
+  "msx": [
+   "Media Station X",
+   "Torrents in the Media Station X app on a TV. The menu comes from tsmsx.yourok.ru."
+  ],
+  "api_docs": [
+   "API reference",
+   "A page for developers at /swagger."
+  ],
+  "tmdb": [
+   "Posters from TMDB",
+   "When you add a torrent, looks for a poster on themoviedb.org and lets you pick another one, also under Edit. Enter the key first. To see posters in the list, turn them on in the Page block."
+  ]
+ },
+ "s": {
+  "server.port": [
+   "Port",
+   "Players and apps connect here."
+  ],
+  "server.listen": [
+   "Server addresses",
+   "Which addresses of this machine accept connections."
+  ],
+  "server.allow": [
+   "Who may connect",
+   "home means the home network only. You can list your own addresses and subnets."
+  ],
+  "server.idle_timeout": [
+   "Close when idle",
+   "When to close a torrent nobody is watching."
+  ],
+  "server.responsive": [
+   "Send video at once",
+   "On: video goes to the player as soon as it is downloaded; seeking takes about 0.3 s, but the picture may rarely glitch. Off: only verified data; seeking takes about 1.3 s, with no glitches."
+  ],
+  "server.max_file": [
+   "Largest file",
+   "Files bigger than this are not served."
+  ],
+  "server.keep_position": [
+   "Remember playback position",
+   "Store where you stopped together with the watched mark. The app reports the position: Kodi with TorrSpy, Lampa."
+  ],
+  "server.merge_playlist": [
+   "Common playlist lists every file",
+   "On: all.m3u holds the files of all torrents in one list. Off: a list of torrents, each opens its own files."
+  ],
+  "server.viewed_days": [
+   "Days to keep watched marks",
+   "The mark and the playback position are erased if the video has not been opened for this many days. 0 keeps them forever."
+  ],
+  "server.read_only": [
+   "Read only",
+   "Do not save torrents or settings."
+  ],
+  "speed.max": [
+   "Download limit",
+   "Shared by all torrents, for example 350 Mbit."
+  ],
+  "speed.upload": [
+   "Upload limit",
+   "If uploads clog your line, leave them half of it."
+  ],
+  "speed.vars": [
+   "Your own values",
+   "One per line: internet = 500 Mbit. Use them in the rules below."
+  ],
+  "speed.rules": [
+   "Speed by buffer",
+   "The less is buffered ahead, the faster we download. One rule per line: until 5 min = 300 Mbit. Last line: then = 100 Mbit. Empty means no rules."
+  ],
+  "speed.smooth": [
+   "Smooth change",
+   "Over how much buffer the speed changes."
+  ],
+  "cache.place": [
+   "Where to keep it",
+   "ram is memory, disk is a drive. A drive needs a folder."
+  ],
+  "cache.path": [
+   "Folder on disk",
+   "Full path. Without it the cache stays in memory."
+  ],
+  "cache.size": [
+   "Size",
+   "Shared by all torrents."
+  ],
+  "cache.ahead": [
+   "Share ahead",
+   "How much cache to keep ahead of playback. The rest is for rewinding."
+  ],
+  "cache.preload": [
+   "Fill before start",
+   "With a large cache use 1%, or the film takes long to start."
+  ],
+  "cache.clear_on_stop": [
+   "Clear on close",
+   "Delete the disk cache when a torrent closes."
+  ],
+  "cpu.cores": [
+   "Cores to use",
+   "all means every available core."
+  ],
+  "peers.connections": [
+   "Peers per torrent",
+   "When speed is short, the server takes up to twice as many."
+  ],
+  "peers.port": [
+   "Incoming port",
+   "Enter a number if you forward a port on the router."
+  ],
+  "peers.upnp": [
+   "Open the port for me",
+   "Ask the router to open the port (UPnP)."
+  ],
+  "peers.upload": [
+   "Share what you have",
+   "Without sharing, many peers stop sending to you."
+  ],
+  "peers.tcp": [
+   "TCP connections",
+   "Do not turn off together with uTP."
+  ],
+  "peers.utp": [
+   "uTP connections",
+   "Fewer peers without them."
+  ],
+  "peers.utp_buffer": [
+   "uTP buffer",
+   "Room for incoming uTP data."
+  ],
+  "peers.dht": [
+   "DHT",
+   "Find peers without a tracker."
+  ],
+  "peers.pex": [
+   "PEX",
+   "Learn about new peers from connected ones."
+  ],
+  "peers.lpd": [
+   "Search at home",
+   "Look for peers in the home network."
+  ],
+  "peers.lpd_ipv6": [
+   "Search at home over IPv6",
+   "IPv6 must be on too."
+  ],
+  "peers.ipv6": [
+   "IPv6",
+   "Connect to peers over IPv6."
+  ],
+  "peers.encrypt": [
+   "Encrypted only",
+   "Helps if your provider throttles torrents. There will be fewer peers."
+  ],
+  "peers.encrypt_incoming": [
+   "Encrypt incoming peers",
+   "For peers that can do both. Harder for your provider to spot torrents, no fewer peers, but more CPU load."
+  ],
+  "trackers.mode": [
+   "Shared trackers",
+   "add keeps yours and adds shared ones, replace leaves shared only, remove drops all, keep changes nothing."
+  ],
+  "trackers.list": [
+   "Where the list comes from",
+   "auto is a ready list, no is the built-in one, or your own address."
+  ],
+  "trackers.extra": [
+   "Your trackers",
+   "Addresses separated by commas."
+  ],
+  "trackers.refresh": [
+   "Refresh every",
+   "How often to download the list."
+  ],
+  "network.proxy": [
+   "Proxy",
+   "For example socks5://192.168.1.2:1080."
+  ],
+  "network.proxy_mode": [
+   "What goes through the proxy",
+   "tracker, peers, or full for everything."
+  ],
+  "network.listen": [
+   "Address for peers",
+   "If the machine has several networks: address and port."
+  ],
+  "network.public_ipv4": [
+   "Public IPv4",
+   "auto finds it for you."
+  ],
+  "network.public_ipv6": [
+   "Public IPv6",
+   "auto finds it for you."
+  ],
+  "network.dns": [
+   "DNS",
+   "auto uses the system one, then fallbacks if it is silent."
+  ],
+  "urgent.delay": [
+   "Wait for a block",
+   "How long to wait before asking a second peer."
+  ],
+  "urgent.window": [
+   "Measure speed over",
+   "The time used to measure a peer's speed."
+  ],
+  "urgent.copies": [
+   "Ask at once",
+   "How many peers to ask for the same block."
+  ],
+  "log.file": [
+   "Log file",
+   "Full path. Without it the log goes to the screen."
+  ],
+  "log.requests": [
+   "Request file",
+   "Who asked the server for what, with device addresses. No passwords or links."
+  ],
+  "log.max_size": [
+   "Space for the log",
+   "At most this much per file, old lines are removed."
+  ],
+  "log.stall_after": [
+   "Record pauses from",
+   "Write the reason if the player waits longer."
+  ],
+  "log.debug": [
+   "Detailed log",
+   "Peers and speed every 10 seconds, for finding errors."
+  ],
+  "expert.connect_timeout": [
+   "Wait for a peer",
+   "How long to wait for a new peer."
+  ],
+  "expert.handshake_timeout": [
+   "Wait for a handshake",
+   "Increase it on a slow connection."
+  ],
+  "expert.half_open": [
+   "Connect at once",
+   "A weak router may not cope with many."
+  ],
+  "expert.reserve": [
+   "Spare addresses",
+   "How many peer addresses to remember, connected ones included."
+  ],
+  "expert.repeat_after": [
+   "Ask again after",
+   "When to ask another peer for a block."
+  ],
+  "expert.ban_after": [
+   "Bad pieces before a ban",
+   "After that we stop connecting to the peer."
+  ],
+  "expert.slow_down": [
+   "Slow down over",
+   "How fast to reduce speed under the speed rules."
+  ],
+  "expert.speed_up": [
+   "Speed up over",
+   "How fast to raise it."
+  ],
+  "expert.player_gap": [
+   "Wait for the player",
+   "How long a film counts as still being watched."
+  ],
+  "expert.keep_ends": [
+   "Protect file ends",
+   "The start and end stay in the disk cache: the film index is there. Each end takes at most an eighth of the cache."
+  ],
+  "known_peers.save": [
+   "Remember peers",
+   "Keep what is known about peers in peers.txt. It holds no torrent names."
+  ],
+  "known_peers.good_speed": [
+   "Good from this speed",
+   "A peer this fast counts as good. Lower it on a slow connection."
+  ],
+  "known_peers.good_queue": [
+   "Ask a good peer for",
+   "How many 16 KB blocks to request at once. More means a faster start."
+  ],
+  "known_peers.dead_after": [
+   "Bad after silences",
+   "How many times a peer may stay silent before it counts as bad."
+  ],
+  "known_peers.keep": [
+   "Remember for",
+   "For bad peers the time doubles each time."
+  ],
+  "known_peers.keep_max": [
+   "Remember at most",
+   "The time never grows beyond this."
+  ],
+  "known_peers.dropped": [
+   "Leave dropped peers for",
+   "How long to avoid a peer dropped for being slow."
+  ],
+  "known_peers.size": [
+   "Peers to remember",
+   "Good and bad ones, counted separately."
+  ],
+  "expert.start_queue": [
+   "Ask a new peer for",
+   "How many 16 KB blocks to request from an unknown peer."
+  ],
+  "expert.trials": [
+   "Places for new peers",
+   "How many places are kept for trying new peers when all are taken."
+  ],
+  "expert.top_share": [
+   "Keep the fastest",
+   "What share of the fastest peers is never disconnected."
+  ],
+  "expert.top_min": [
+   "Keep at least",
+   "How many fast peers to keep when there are few, but no more than half."
+  ],
+  "expert.silent_after": [
+   "Wait for a silent peer",
+   "If a peer ignores requests this long, it is replaced."
+  ],
+  "expert.choked_after": [
+   "Wait for permission",
+   "If a peer does not let us download this long, it is replaced."
+  ],
+  "expert.prove_time": [
+   "Trial time",
+   "How long a new peer is kept while it proves itself."
+  ],
+  "expert.replace_every": [
+   "Replace the slowest every",
+   "How often the slowest peer is replaced."
+  ],
+  "password.user": [
+   "User name",
+   "Used to sign in to this page and in apps."
+  ],
+  "password.password": [
+   "Password",
+   "Works at once unless the module is turned off. Without HTTPS it crosses the network as plain text."
+  ],
+  "password.open_search": [
+   "Search without a password",
+   "Let those who do not know the password search: yes or no. Set only in the file."
+  ],
+  "discovery.name": [
+   "Name on the network",
+   "Apps see the server under this name. Empty: the name set in an app, or TorrServer."
+  ],
+  "dlna.name": [
+   "Name on the TV",
+   "Empty: the name set in an app, or TorrServer with the computer name."
+  ],
+  "dlna.allow": [
+   "Who may see it",
+   "Empty or all: everyone the server lets in. Or only these TVs and subnets: 192.168.1.20, 192.168.2.0/24. home means the home network only. Covers DLNA only: “Who may connect” covers this page and apps."
+  ],
+  "search_torznab.url": [
+   "Jackett or Prowlarr address",
+   "For example http://192.168.1.10:9117/api/v2.0/indexers/all/results/torznab searches every Jackett tracker at once."
+  ],
+  "search_torznab.key": [
+   "API key",
+   "Shown by Jackett or Prowlarr itself. Search does not work without it."
+  ],
+  "search_torznab.categories": [
+   "Where to search",
+   "Category numbers: 2000 is movies, 5000 is TV shows. all means everywhere."
+  ],
+  "watch_folder.path": [
+   "Folder",
+   "Set only in the settings file. A .torrent file put here is added to the list and deleted from the folder."
+  ],
+  "sitefilter.sites": [
+   "Also block",
+   "Site names separated by commas, for example example.com. Subdomains are blocked too."
+  ],
+  "https.port": [
+   "HTTPS port",
+   "The server opens at https:// on this port."
+  ],
+  "https.cert": [
+   "Certificate file",
+   "Full path. Empty: the server makes its own and browsers will warn about it."
+  ],
+  "https.key": [
+   "Key file",
+   "Set it together with the certificate."
+  ],
+  "https.redirect": [
+   "Redirect to HTTPS",
+   "The plain port sends everyone to HTTPS."
+  ],
+  "https.http_media": [
+   "Video without HTTPS",
+   "TVs often reject the certificate. Works together with the redirect."
+  ],
+  "https.only": [
+   "Close the plain port",
+   "Only HTTPS remains. You will have to open this page at its new address."
+  ],
+  "transcode.convert": [
+   "Video to convert",
+   "To H.264, separated by commas: h264, h265, av1, vp9, vp8, avi, hdr or no. Empty — as set by the app, usually sound only."
+  ],
+  "transcode.keep_audio": [
+   "Sound to keep",
+   "What your browser plays itself: ac3, eac3, opus, flac, mp3. AAC is never changed."
+  ],
+  "transcode.bitrate": [
+   "Video quality",
+   "Kbit/s, usually 10000."
+  ],
+  "transcode.audio_bitrate": [
+   "Sound quality",
+   "Kbit/s, usually 256; twice as much for surround."
+  ],
+  "transcode.audio_channels": [
+   "Sound channels",
+   "0 — as in the film, 2 — stereo."
+  ],
+  "transcode.gpu": [
+   "Graphics card",
+   "Convert video on it when possible: yes or no."
+  ],
+  "transcode.fast": [
+   "Faster but worse",
+   "For a weak processor: yes or no."
+  ],
+  "transcode.subtitles": [
+   "Subtitles",
+   "Show in the browser player: yes or no."
+  ],
+  "transcode.max": [
+   "Viewers at once",
+   "From 1 to 16, usually 4."
+  ],
+  "msx.sites": [
+   "Trusted sites",
+   "Sites of the app: they may reach the internet through the server and see the folder with files. Separated by commas."
+  ],
+  "msx.folder": [
+   "My files folder",
+   "Movies from the disk in the app. Set only in the settings file, here you can clear it."
+  ],
+  "msx.remove": [
+   "Remove torrents from the menu",
+   "Let the sites of the app remove torrents one by one: yes or no. If such a site is hacked, it can erase your list."
+  ],
+  "fuse.path": [
+   "Folder",
+   "Full path to an empty folder. Not editable here: write it in the settings file and restart the server."
+  ],
+  "telegram.token": [
+   "Bot token",
+   "Issued by @BotFather. Who the bot answers is set in tg.cfg next to the settings; while the list is empty, it only answers /id."
+  ],
+  "server.names": [
+   "Own server names",
+   "Needed if you open the server by your own name, such as tv.example.com, and not by address. Home names like nas or nuc.local work anyway."
+  ],
+  "server.as_torrserver": [
+   "Pose as the regular TorrServer",
+   "Turn on if an app does not recognise the server or hides some buttons, for example TorrServe on Android. Apps will see the regular TorrServer version; the server works the same."
+  ],
+  "tmdb.key": [
+   "API key",
+   "Free at https://www.themoviedb.org/settings/api; copy the “API Key”, not the “Access Token”. Without a key the server never contacts TMDB. Apps on your network can get this key from the server, as with TorrServer."
+  ],
+  "tmdb.url": [
+   "TMDB address",
+   "Usually https://api.themoviedb.org. Change it if that one does not open and you have a mirror."
+  ],
+  "tmdb.images": [
+   "Picture address",
+   "Usually https://image.tmdb.org. The browser downloads the pictures, not the server."
+  ],
+  "tmdb.images_ru": [
+   "Picture address for Russian search",
+   "Usually https://imagetmdb.com."
+  ]
+ },
+ "comma": ".",
+ "units": [
+  "B",
+  "KB",
+  "MB",
+  "GB",
+  "TB"
+ ],
+ "mbit": "Mbit/s",
+ "offline": "The server is not responding",
+ "loading": "Loading…",
+ "nothing": "No torrents yet. Paste a link above.",
+ "finding": "Searching…",
+ "category": "Category",
+ "all": "All categories",
+ "nocat": "No category",
+ "cats": {
+  "movie": "Film",
+  "tv": "Series",
+  "music": "Music",
+  "other": "Other"
+ },
+ "tracks": "Tracks",
+ "edit": "Edit",
+ "name": "Title",
+ "poster": "Poster link",
+ "season": "Season",
+ "allfiles": "All files",
+ "getting": "Getting the file list. It will not appear if nobody is sharing.",
+ "getting1": "finding peers",
+ "nofiles": "The file list is not known yet.",
+ "fromflag": "launch option",
+ "flagh": "Set by a launch option, so it cannot be changed here.",
+ "failed": "did not start",
+ "unavailable": "unavailable",
+ "turnoff": "Turn off",
+ "webgone": "The web page is off. To bring it back, change web = no to web = yes in the [modules] section of torrserver.conf and restart the server.",
+ "isset": "set",
+ "problems": "Errors in torrserver.conf; default values are used instead of these lines:",
+ "saveh": "Playback will stop for a few seconds after saving.",
+ "saving": "Saving…",
+ "cancel": "Cancel",
+ "fix": "Check the marked lines",
+ "toend": "to the end of the file",
+ "closed": "Closed",
+ "earlyon": "Loading the beginning",
+ "ready": "The beginning is loaded",
+ "badfile": "This is not a .torrent file",
+ "nolink": "This torrent has no link",
+ "noplay": "The browser cannot play this format. Copy the link and open it in VLC or another player.",
+ "danger": "Reset, delete and shut down",
+ "wipe": "Delete all torrents",
+ "wipeh": "The list and the cache are cleared for good.",
+ "stoph": "Playback stops for everyone. You cannot start the server from here.",
+ "stopped": "The server is shutting down",
+ "langh": "To add a language, put a translation file such as de.json into the lang folder next to torrserver.conf. It will appear in this list.",
+ "local": "Remembered in this browser.",
+ "posters": "Posters",
+ "postersh": "Small pictures in the list. The browser downloads them, not the server.",
+ "player": "Another player button",
+ "playerh": "Adds a button next to Watch that opens the film in this player.",
+ "app": "App",
+ "badval": "This value does not work.",
+ "eg": "Example:",
+ "o": {
+  "ram": "memory",
+  "disk": "disk",
+  "add": "add",
+  "replace": "shared only",
+  "remove": "remove",
+  "keep": "leave as is",
+  "tracker": "trackers",
+  "peers": "peers",
+  "full": "everything"
+ },
+ "fromapp": "changed by an app",
+ "apph": "An app changed this until the next restart; the file says otherwise.",
+ "booth": "Takes effect after the server restarts.",
+ "back": "Restore",
+ "resetb": "Restore defaults in this block",
+ "reset": "Restore default settings",
+ "reseth": "You will see what changes first. Torrents, watched marks and cache stay.",
+ "pwask": "The server is open without a password. Turn on a password? You can do it later in settings.",
+ "pwyes": "Turn on",
+ "pwlater": "No, thanks",
+ "pwh": "Choose a user name and password. Kodi, remotes and apps will ask for them too.",
+ "kept": "Port, addresses, access list, proxy and passwords are left alone so you do not lose access.",
+ "nochange": "Everything is at defaults already",
+ "ro": "The server runs read-only, settings cannot be changed.",
+ "needboot": "Saved, but needs a restart to take effect:",
+ "bootself": "Please restart the server yourself.",
+ "restart": "Restart the server",
+ "bootsure": "Playback will stop. Restart?",
+ "restarting": "The server is restarting, the page will open by itself.",
+ "nostart": "The server did not answer. Check its log.",
+ "revert": "Undo the last change",
+ "reverth": "This goes back to how it was before the last save:",
+ "revertyes": "Undo it",
+ "reverted": "Undone",
+ "locked": "torrserver.conf is write-protected. Put these lines into it and restart the server:",
+ "copy": "Copy",
+ "anyway": "Save anyway",
+ "cut": "The device you are using will lose access.",
+ "danger1": {
+  "server.port": "The server address will change: update it in every app and, in Docker, the port mapping too.",
+  "server.listen": "The server will answer on these addresses only.",
+  "server.allow": "This changes who may connect.",
+  "server.read_only": "You will not be able to change settings or add torrents here; only the file can bring it back.",
+  "server.names": "The server will stop opening under names that are not in the list."
+ },
+ "engwait": "Some settings take effect after the server restarts.",
+ "test": "Test speed",
+ "testh": "Downloads this torrent at full speed for 10 seconds, 2 GB at most. If someone is watching a film now, it may stutter.",
+ "go": "Start",
+ "testing": "Testing, 10 seconds…",
+ "avg": "Average",
+ "best": "best",
+ "tpeers": "peers",
+ "test404": "The torrent did not open: it seems nobody is sharing it.",
+ "test409": "A test is already running, wait 10 seconds.",
+ "test410": "The torrent was closed, the test has stopped.",
+ "test422": "The torrent is fully downloaded, there is nothing to test.",
+ "speedt": "Speed test",
+ "net": "Network to this device",
+ "neth": "Sends empty data from the server to this browser for 10 seconds, without using the internet. The heaviest 4K films need up to 130 Mbit/s. To test a torrent with its peers, use the Test speed button on the torrent.",
+ "noref": "The browser hides which page sent the request, so the server refused it. Turn off your ad blocker for this address.",
+ "cert": "Certificate",
+ "certown": "made by the server",
+ "certyour": "yours",
+ "till": "valid until",
+ "certopen": "Open over HTTPS",
+ "certget": "Download",
+ "certput": "Upload your own",
+ "certnew": "Make a new one",
+ "certsure": "Devices will stop trusting the old one. Go on?",
+ "certback": "Use the server's own",
+ "certtwo": "Choose both files at once: the certificate and the key, in PEM format.",
+ "certh": "To stop browser warnings on a computer, download the certificate and trust it there; phones usually refuse such certificates. Upload your own certificate together with its key while this page is open over HTTPS, otherwise the key crosses the network unprotected.",
+ "more": "Name, poster, category",
+ "moreh": "Optional: by default the server takes the name from the torrent. When you add several .torrent files, only the category applies to all of them.",
+ "have": "This torrent is already in the list",
+ "sort": "Order",
+ "sortnew": "Newest first",
+ "sortabc": "By name",
+ "sound": "Audio",
+ "subs": "Subtitles",
+ "nosubs": "Off",
+ "track": "Track",
+ "prepare": "Preparing playback…",
+ "setup": "Open settings",
+ "tcoff": "If there is no sound or picture, turn on the “Video transcoding” module: it converts audio for the browser and lets you choose the audio track and subtitles.",
+ "tcbad": "Transcoding is on but does not work —",
+ "tcno": "This file could not be transcoded:",
+ "novideo": "This browser cannot show {} video. Open the file in VLC or another player. Or list the video formats to convert in the “Video transcoding” module settings: this puts a heavy load on the server CPU.",
+ "lost": "Playback stopped:",
+ "theme": "Theme",
+ "light": "Light",
+ "auto": "Same as system",
+ "where": "Where to search",
+ "everywhere": "Search everywhere",
+ "byseeds": "Most seeders",
+ "bypeers": "Most peers",
+ "bybig": "Largest first",
+ "bysmall": "Smallest first",
+ "showmore": "Show more",
+ "tz": "Search servers",
+ "tzh": "You can add several Jackett or Prowlarr servers. We search all of them or the one you choose next to the search box. Apps use the same list. To change a server, delete it and add it again.",
+ "tzown": "from the lines above",
+ "tzall": "everything",
+ "tzusual": "movies and TV",
+ "tzhost": "Address, e.g. http://192.168.1.10:9117/…",
+ "tzkey": "API key",
+ "tzcat": "Categories: 5000,2000 or all",
+ "tzadd": "Add server",
+ "tzneed": "Address and key are required.",
+ "tzwait": "Checking…",
+ "tzgood": "The server responds and the key works.",
+ "tzfail": "Failed:",
+ "tzold": "The list has changed, please look at it again.",
+ "waf": {
+  "whitelist": [
+   "Allow only these addresses",
+   "One per line: 192.168.1.5, 192.168.1.0/24 or 192.168.1.5-192.168.1.9. Empty means the list is off. Include your own device, otherwise this page will stop opening."
+  ],
+  "blacklist": [
+   "Block these addresses",
+   "One per line, same format. Applies to connections to the server, not to peers."
+  ],
+  "referers": [
+   "Block these sites",
+   "One site name per line, e.g. example.com. Requests from pages of these sites are refused."
+  ]
+ },
+ "wafbad": "Line {} is not valid and has no effect.",
+ "wafask": "If your device is not allowed here, this page will stop opening.",
+ "certfor": "For addresses",
+ "certby": "Issued by",
+ "certfile": "File:",
+ "get": "Download",
+ "fromlast": "Playlist from last watched",
+ "unsee": "Clear watched marks",
+ "map": "Cache map",
+ "maph": "Pieces downloaded: {} of {}, {} each. Red is the player position, a dark frame is what it needs next.",
+ "mapk": "One cell is {} pieces in a row.",
+ "seeds": "seeders",
+ "upload": "Upload",
+ "wafself": "This is the address of the server itself: this page would stop opening.",
+ "wafread": "The address lists could not be read, check settings.json. Until then they cannot be changed here.",
+ "unseesure": "Clear all marks?",
+ "pfind": "Find a poster",
+ "pclr": "Remove poster",
+ "pnone": "No poster found",
+ "plang": "Poster language"
+}

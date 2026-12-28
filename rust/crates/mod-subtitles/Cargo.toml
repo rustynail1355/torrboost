@@ -1,0 +1,15 @@
+[package]
+name = "ts-mod-subtitles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль subtitles: субтитры, лежащие в раздаче рядом с фильмом"
+
+[dependencies]
+ts-sys.workspace = true
+ts-contract.workspace = true
+ts-module.workspace = true
+ts-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }

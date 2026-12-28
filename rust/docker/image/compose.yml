@@ -1,0 +1,31 @@
+# Перед первым запуском: mkdir -p config cache && chown 1000:1000 config cache
+# Before the first start: mkdir -p config cache && chown 1000:1000 config cache
+services:
+  torrserver:
+    image: torrserver-boost:3.0.0
+    container_name: torrserver
+    restart: unless-stopped          # нужно и для /shutdown: после него Docker поднимет сервер
+    stop_grace_period: 25s
+    # Не root. Уже есть папка от TorrServer — смените её владельца или уберите строки user и cap_drop.
+    # Not root. Reusing a TorrServer folder? Change its owner or remove the user and cap_drop lines.
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Журнал Docker без предела растёт, пока не займёт диск. / Without a limit the Docker log fills the disk.
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    ports:
+      # 0.0.0.0 — только IPv4. Без него Docker откроет порт и по IPv6 и покажет серверу
+      # чужих из интернета как домашних. / IPv4 only: over IPv6 Docker may hide who is calling.
+      - "0.0.0.0:8090:8090"
+      # - "0.0.0.0:8091:8091"         # HTTPS, TS_SSL_ENABLE: "1"
+      # Порт для пиров; то же число впишите в torrserver.conf: [peers] port = 50000
+      # Peer port; put the same number into torrserver.conf: [peers] port = 50000
+      # - "50000:50000/tcp"
+      # - "50000:50000/udp"
+    volumes:
+      - ./config:/opt/ts/config
+      - ./cache:/cache
+    # environment:
+    #   TS_ALLOW: "192.168.1.0/24"

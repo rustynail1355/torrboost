@@ -1,0 +1,10 @@
+[package]
+name = "ts-names"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Адрес по имени: системный DNS, свои серверы или запасные"
+
+[dependencies]
+ts-contract.workspace = true
+ts-sys.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "ts-lan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Объявление сервера в домашней сети: общее для модулей discovery и dlna"
+
+[dependencies]
+ts-sys.workspace = true
+ts-module.workspace = true
+
+[dev-dependencies]
+ts-http.workspace = true

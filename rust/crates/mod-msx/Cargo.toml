@@ -1,0 +1,15 @@
+[package]
+name = "ts-mod-msx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Модуль msx: раздачи в приложении Media Station X"
+
+[dependencies]
+ts-client.workspace = true
+ts-contract.workspace = true
+ts-http.workspace = true
+ts-module.workspace = true
+ts-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true

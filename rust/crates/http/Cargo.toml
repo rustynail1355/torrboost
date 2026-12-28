@@ -1,0 +1,10 @@
+[package]
+name = "ts-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ts-sys.workspace = true
+httparse.workspace = true
+httpdate.workspace = true

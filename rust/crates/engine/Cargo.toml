@@ -1,0 +1,20 @@
+[package]
+name = "ts-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ts-client.workspace = true
+ts-contract.workspace = true
+ts-names.workspace = true
+ts-sys.workspace = true
+flate2 = "1"
+num-bigint = "0.4"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+# https: чистый Rust поверх уже подключённой aws-lc-rs; лицензии Apache-2.0/ISC/MIT, набор корневых — CDLA-Permissive-2.0
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+socket2.workspace = true
