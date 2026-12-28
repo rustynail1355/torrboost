@@ -155,6 +155,10 @@ TorrServer Boost is a separate project. TorrServer's authors are not responsible
 - The server asks your router to open a port for peers so that downloads are faster. This is a different port, not 8090. Turn it off with `upnp = no` in the `[peers]` section.
 - The program contains no films and no catalogue. Like any torrent client, it uploads what it has downloaded to others; you can turn that off with `upload = no` in `[peers]`, but then many peers will stop sending to you. You are responsible for what you watch and share.
 
+## Code signing policy
+
+Releases are not signed yet. How the Windows file will be signed, who approves it and which servers the program contacts: [code signing policy](rust/docs/code-signing.md).
+
 ## More
 
 | File | Contents |

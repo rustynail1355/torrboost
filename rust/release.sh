@@ -70,7 +70,7 @@ done
 for img in torrserver-boost torrserver-boost-mini; do for arch in amd64 arm64; do docker save "$img:$short-$arch" | gzip > "$OUT/$img-$short-docker-$arch.tar.gz"; done; done
 # Исходники сервера без замороженного форка на Go и порядков стенда. VERSION заменяет git: из архива собирается та же версия.
 git -C .. archive --prefix="torrserver-boost-$short/" --add-virtual-file="torrserver-boost-$short/rust/VERSION:$num $commit" \
-  -o "$PWD/$OUT/torrserver-boost-$short-source.tar.gz" HEAD -- LICENSE README.md README.en.md .gitignore rust ':!rust/STAND.md'
+  -o "$PWD/$OUT/torrserver-boost-$short-source.tar.gz" HEAD -- LICENSE README.md README.en.md .gitignore .github rust ':!rust/STAND.md'
 # Библиотеки Rust, вшитые в программу: crates.io может быть недоступен.
 docker run --rm --init -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/.cargo-home -v "$PWD":/src -w /src torrserver-boost-build \
   sh -c 'rm -rf out/vendor && cargo vendor -q --locked --versioned-dirs out/vendor >/dev/null && tar -C out --owner=0 --group=0 -czf out/release/sources/rust-libraries.tar.gz vendor && rm -rf out/vendor'

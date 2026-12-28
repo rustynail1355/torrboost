@@ -1,0 +1,70 @@
+# Собирает torrserver.exe на серверах GitHub из кода этого репозитория и запускает его в настоящей Windows.
+# Ничего не публикует: готовый файл лежит на странице запуска, раздел Artifacts.
+name: Windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Чистый номер версии build.sh ставит, только если видит метку.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build torrserver.exe
+        run: CPUS=$(nproc) ./rust/build.sh windows-amd64
+      - name: Collect
+        run: |
+          mkdir dist
+          cp rust/out/torrserver-windows-amd64.exe dist/torrserver.exe
+          sha256sum dist/torrserver.exe | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: torrserver-windows-amd64-unsigned
+          path: dist/torrserver.exe
+          if-no-files-found: error
+
+  check:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: torrserver-windows-amd64-unsigned
+      - name: Start in Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $info = (Get-Item torrserver.exe).VersionInfo
+          $info | Format-List ProductName, ProductVersion, FileVersion, OriginalFilename
+          if ($info.ProductName -ne 'TorrServer Boost') { throw "ProductName: '$($info.ProductName)'" }
+          $said = (./torrserver.exe --version | Out-String).Trim()
+          if ($said -ne "TorrServer Boost $($info.ProductVersion)") { throw "--version: '$said'" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$($info.ProductVersion)" -ne $env:GITHUB_REF_NAME) { throw "version is not $env:GITHUB_REF_NAME" }
+
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ts"
+          $server = Start-Process ./torrserver.exe -ArgumentList '--path', $dir, '--ip', '127.0.0.1' -PassThru -RedirectStandardOutput "$dir/out.txt" -RedirectStandardError "$dir/err.txt"
+          try {
+            $echo = $null
+            foreach ($i in 1..30) {
+              if ($server.HasExited) { throw "stopped at once, code $($server.ExitCode)" }
+              try { $echo = (Invoke-WebRequest http://127.0.0.1:8090/echo -TimeoutSec 2).Content; break } catch { Start-Sleep 1 }
+            }
+            if (-not $echo) { throw 'no answer from /echo in 30 s' }
+            $page = Invoke-WebRequest http://127.0.0.1:8090/ -TimeoutSec 5
+            "echo: $echo, page: $($page.StatusCode), $($page.RawContentLength) bytes"
+            if ($page.StatusCode -ne 200) { throw 'no web page' }
+          } finally {
+            if (-not $server.HasExited) { $server.Kill(); $server.WaitForExit() }
+            Get-Content "$dir/out.txt", "$dir/err.txt"
+          }
