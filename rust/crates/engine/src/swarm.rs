@@ -36,6 +36,9 @@ const META_ALL: u64 = 120 * SEC;
 const META_REST: u64 = 30 * SEC;
 /// Медленнее, байт в секунду, описание не ждём, когда есть у кого взять ещё.
 const META_RATE: u64 = 8 << 10;
+/// Описаний больше, чем собираем сразу: каждое должно успеть за столько секунд. Иначе четверо, назвавшие большой
+/// размер и присылающие понемногу, держали бы очередь две минуты.
+const META_FULL: u64 = 30;
 /// Столько описаний разного размера собираем сразу: каждое — до 16 МБ памяти.
 const DRAFTS: usize = 4;
 /// Столько блоков, ещё не записанных на диск, — и новых не просим: память важнее.
@@ -296,6 +299,7 @@ impl Swarm {
                 self.cx.pick.have(p);
                 self.filled += self.cx.sh.size(p);
             }
+            let _ = self.disk.tx.send(Job::Blocks(vec![])); // поток диска мог уснуть раньше, чем появились сомнительные куски
         }
     }
 
@@ -438,7 +442,7 @@ impl Swarm {
                 }
                 continue;
             }
-            if self.holds() {
+            if self.holds() || self.seats.crowded(&self.peers, i) {
                 if let Some(p) = self.peers[i].as_mut() {
                     p.dead = true;
                 }
@@ -908,7 +912,8 @@ impl Swarm {
             let patience = if d.only.is_some() { 2 * META_WAIT } else { META_WAIT };
             let (age, silent) = (now - d.began, now - d.moved > patience);
             // Кто подводил, тому и порог ниже: он мог быть просто медленным.
-            let rate = META_RATE >> who.iter().map(|p| p.meta_fails).min().unwrap_or(0).min(6);
+            let least = if crowd { META_RATE.max(d.size as u64 / META_FULL) } else { META_RATE };
+            let rate = least >> who.iter().map(|p| p.meta_fails).min().unwrap_or(0).min(6);
             let got = d.parts.iter().flatten().map(|p| p.len() as u64).sum::<u64>();
             // Тянет время, присылая по части, а место в сборке или в очереди нужно другим.
             let slow = age > 2 * META_WAIT && got * SEC < rate * age && (crowd || d.only.is_some() && who.len() > 1);
@@ -1043,16 +1048,16 @@ impl Swarm {
     /// Раз в 0,5 с: редкие куски и спорные пиры.
     pub fn half(&mut self, w: &Wire) {
         self.few = scarce(&mut self.peers, &self.cx.pick, w.now);
-        if !self.blame.idle() || !self.cx.pick.avoid.is_empty() {
+        if !self.blame.idle() || !self.cx.pick.avoid.is_empty() || !self.cx.pick.only.is_empty() {
             self.part_the_guilty(w.now);
         }
     }
 
     /// Кого о каких кусках не просить, пока спор о них не решён.
     fn part_the_guilty(&mut self, now: u64) {
-        let (avoid, anew) = self.blame.avoid(&mut self.peers, &self.cx.pick, now);
-        self.cx.pick.avoid = avoid;
-        for p in anew {
+        let v = self.blame.avoid(&mut self.peers, &self.cx.pick, now);
+        (self.cx.pick.avoid, self.cx.pick.only) = (v.avoid, v.only);
+        for p in v.anew {
             if matches!(self.cx.pick.pieces[p], Piece::Open(_)) {
                 self.forget(p);
             }

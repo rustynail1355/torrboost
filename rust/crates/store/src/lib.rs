@@ -184,9 +184,10 @@ impl Store {
     fn room(&self, hash: Hash, card: usize, torrent: usize) -> io::Result<()> {
         let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
         let others = || items.iter().filter(|(h, _)| **h != hash).map(|(_, s)| s.size);
-        let full = |what| Err(io::Error::new(io::ErrorKind::InvalidData, what));
+        // Место появится, если удалить ненужное; слишком большая раздача меньше не станет.
+        let full = |what| Err(io::Error::new(io::ErrorKind::StorageFull, what));
         if card > CARD_MAX || torrent > FILE_MAX {
-            return full("описание или карточка раздачи слишком велики");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "описание или карточка раздачи слишком велики"));
         }
         // Старую раздачу не отвергаем за то, что база уже полна: места она прибавит немного.
         let new = !items.contains_key(&hash);

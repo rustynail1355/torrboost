@@ -45,7 +45,7 @@ def main():
         with sync_playwright() as p:
             br = p.chromium.launch(args=["--host-resolver-rules=MAP nas 127.0.0.1"])
             first(br, binary, shots); api("POST", "/password", {"decline": True})
-            http_part(); speed_part(); stored(br); strange(br); adding(br, root, shots)
+            http_part(); speed_part(); stored(br); unsaved(br, root, shots); strange(br); adding(br, root, shots)
             have = {m["id"] for m in api.json("GET", "/modules")["modules"]}
             if "search_torznab" in have: servers(br, shots)
             if "sitefilter" in have: lists(br)
@@ -88,6 +88,23 @@ def stored(br):
     pg.click("[data-a=shut]"); pg.wait_for_timeout(1500); ok("«Закрыть» оставляет её в списке", live() == [] and pg.locator(".t:has-text('Из базы')").count() == 1, live())
     if not pg.locator("[data-a=del]").count(): pg.click(".t:has-text('Из базы')")
     pg.click("[data-a=del]"); pg.click("[data-a=del]"); pg.wait_for_selector("text=Раздач пока нет"); ok("закрытая из базы удаляется", api.json("POST", "/torrents", {"action": "list"}) == [] and not pg.errs, pg.errs); pg.context.close()
+
+
+def unsaved(br, root, shots):
+    """Запись не удалась: раздача играет и остаётся в списке, а страница говорит почему."""
+    base, away = root + "/cfg/torrents", root + "/cfg/away"
+    if os.path.isdir(base): os.rename(base, away)
+    open(base, "w").close()
+    link = {"action": "add", "link": f"http://127.0.0.1:{C.TRACK_PORT}/t.torrent", "title": "Без места", "save_to_db": True}
+    ok("раздача без записи открывается", api("POST", "/torrents", link)[0] == 200); time.sleep(1)
+    why = api.json("GET", "/state")["torrents"][0]["unsaved"]; ok("причина в /state", bool(why), why)
+    pg = tab(br); pg.goto(f"{URL}/#{C.HASH}"); pg.wait_for_selector("#lost:not([hidden])"); text = pg.inner_text("#lost")
+    ok("страница говорит, почему раздача не сохранена", "не сохранена" in text and why in text, text)
+    ok("и отмечает её в списке", "не сохранена" in pg.inner_text(".t:has-text('Без места')")); shot(pg, shots, "pc-unsaved")
+    os.remove(base)
+    if os.path.isdir(away): os.rename(away, base)
+    pg.wait_for_selector("#lost", state="hidden", timeout=15000); ok("место появилось — сохранена сама", os.path.exists(f"{base}/{C.HASH}.json"))
+    api("POST", "/torrents", {"action": "rem", "hash": C.HASH}); time.sleep(1); ok("без ошибок на странице", not pg.errs, pg.errs); pg.context.close()
 
 
 def strange(br):
@@ -197,7 +214,7 @@ def lists(br):
 
 def more(br, shots, viewed):
     """Карта кэша, отметки, плейлист с последнего, папки. Без отметок в сборке нет и их кнопок."""
-    pg = tab(br); pg.goto(URL + "/#settings"); pg.wait_for_selector(".c > p.h:last-child"); ok("версия внизу", "3.0.0" in pg.inner_text(".c > p.h:last-child"))
+    pg = tab(br); pg.goto(URL + "/#settings"); pg.wait_for_selector(".c > p.h:last-child"); ok("версия внизу", api("GET", "/echo")[2].decode().strip() in pg.inner_text(".c > p.h:last-child"))
     # раздача: карта, отметки, папки
     api("POST", "/torrents", {"action": "add", "link": f"http://127.0.0.1:{C.TRACK_PORT}/t.torrent", "save_to_db": True}); api("GET", f"/stream/x?link={C.HASH}&index=1&play", Range="bytes=0-3000000"); [api("POST", "/viewed", {"action": "set", "hash": C.HASH, "file_index": i}) for i in (1, 3)]
     pg.goto(URL + "/#" + C.HASH); pg.wait_for_selector("text=Снять отметки" if viewed else ".f")
@@ -255,6 +272,7 @@ def save(pg): pg.click("[data-a=save]"); pg.wait_for_selector("#save", state="hi
 
 def desktop(br, root, shots):
     pg = tab(br); pg.goto(URL); pg.wait_for_selector("text=Раздач пока нет"); ok("пустой список", True)
+    bar = pg.evaluate("(()=>{const l=document.querySelector('.l');return [l.scrollWidth,l.clientWidth]})()"); ok("под списком нет полосы прокрутки", bar[0] <= bar[1], bar)
     pg.fill("#link", "просто слова"); pg.click("#add button.p"); ok("не ссылка — понятный отказ", pg.is_visible("#msg")); pg.fill("#link", "")
     pg.set_input_files("#file", root + "/t.torrent"); pg.wait_for_selector(".f"); ok("файл .torrent добавлен и открыт", C.HASH in pg.url)
     ok("показаны видео без субтитров", pg.locator(".f").count() == 2); pg.check("#allf"); ok("все файлы", pg.locator(".f").count() == 3); pg.uncheck("#allf")

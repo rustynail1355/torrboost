@@ -7,12 +7,16 @@ use crate::memory::{Kind, Memory};
 use crate::peer::{Core, Peer};
 use crate::pick::{BLOCK, Pick, Piece, Req, bit};
 use crate::rules::{Limits, MAX_QUEUE, SEC, SILENT};
+use crate::search::owner;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 pub type Peers = Vec<Option<Peer>>;
 
 const GAIN: f64 = 1.5; // новый остаётся, если во столько раз быстрее худшего
+/// Столько мест отдаём одному адресу из интернета, когда занята уже половина: иначе одна машина под разными именами,
+/// отдавая по блоку в полминуты, держала бы все. За одним адресом бывает и несколько честных.
+const SAME: usize = 4;
 const NEAR: usize = 64; // столько недокачанных кусков смотрим, когда ищем редкие
 /// Так далеко впереди плеера на старте ищем блоки, застрявшие у медленных.
 const HEDGE_BLOCKS: usize = START as usize / BLOCK;
@@ -82,6 +86,13 @@ impl Seats {
 
     pub fn taken(peers: &Peers) -> usize {
         peers.iter().flatten().filter(|p| p.seated && !p.dead).count()
+    }
+
+    /// Пиру `n` места не дадим: его адрес занял уже достаточно. Домашних не считаем.
+    pub fn crowded(&self, peers: &Peers, n: usize) -> bool {
+        let Some(a) = peers[n].as_ref().map(|p| p.addr).filter(|a| !ts_client::home(a.ip())) else { return false };
+        let same = peers.iter().flatten().filter(|p| p.seated && !p.dead && owner(&p.addr) == owner(&a)).count();
+        same >= SAME && 2 * Seats::taken(peers) >= self.max
     }
 
     /// Кого отключить ради нового; второе — он не плохой, а только самый медленный. Правило владельца
@@ -291,7 +302,7 @@ pub fn hedge(peers: &mut Peers, cx: &mut Core, lim: &Limits, off: u64, whole: bo
         let e = q.eta(now);
         eta.push((i, e));
         let one = e / (q.queue.len() + 1) as f64;
-        for (n, r) in q.queue.iter().enumerate().filter(|(_, r)| !cx.pick.avoid.contains(&(r.piece, q.ip()))) {
+        for (n, r) in q.queue.iter().enumerate().filter(|(_, r)| cx.pick.allows(r.piece, q.ip())) {
             let h = held.entry(*r).or_insert((0, f64::INFINITY));
             *h = (h.0 + 1, h.1.min(if n < q.skipped { e } else { one * (n + 1) as f64 }));
             if n < q.skipped {
@@ -338,7 +349,7 @@ pub fn hedge(peers: &mut Peers, cx: &mut Core, lim: &Limits, off: u64, whole: bo
                         && q.queue.len() < MAX_QUEUE.min(q.reqq)
                         && bit(&q.have, p)
                         && !q.queue.contains(&r)
-                        && !cx.pick.avoid.contains(&(p as u32, q.ip()))
+                        && cx.pick.allows(p as u32, q.ip())
                 };
                 if e < best.0 && peers[i].as_ref().is_some_and(fits) {
                     best = (e, Some(k));
@@ -392,6 +403,17 @@ const ALONE: (u64, u64) = (10 * SEC, 1800 * SEC);
 /// Скорость неизвестна — столько.
 const ALONE_BLIND: u64 = 120 * SEC;
 
+/// У кого о каких кусках просить, пока спор о них не решён.
+#[derive(Default)]
+pub struct Orders {
+    /// (кусок, адрес): этого не просим.
+    pub avoid: HashSet<(u32, IpAddr)>,
+    /// Кусок целиком берём только у этого адреса.
+    pub only: HashMap<u32, IpAddr>,
+    /// Поручили другому: качаем с начала, иначе источники смешались бы.
+    pub anew: Vec<usize>,
+}
+
 /// Кто портит данные. Попытки, которые не сошлись, сравниваем с верной.
 #[derive(Default)]
 pub struct Blame {
@@ -428,9 +450,8 @@ impl Blame {
 
     /// Приславшие один и тот же блок по-разному: пока спор не решён, о куске их не просим, если есть кого ещё.
     /// Некого — весь кусок берём у одного, начиная с быстрых: сойдётся или нет, а кто портит, станет ясно.
-    /// Второе — куски, которые поручили другому: их качаем с начала, иначе источники смешались бы.
-    pub fn avoid(&mut self, peers: &mut Peers, pick: &Pick, now: u64) -> (HashSet<(u32, IpAddr)>, Vec<usize>) {
-        let (mut out, mut anew) = (HashSet::new(), vec![]);
+    pub fn avoid(&mut self, peers: &mut Peers, pick: &Pick, now: u64) -> Orders {
+        let mut out = Orders::default();
         for (&p, case) in &mut self.cases {
             let t = &case.tries;
             let mut dis = HashSet::new();
@@ -443,7 +464,7 @@ impl Blame {
             }
             let other = |q: &Peer| q.giving() && bit(&q.have, p) && !dis.contains(&q.ip()) && now - q.recent.last < 700_000;
             if !case.busy && !dis.is_empty() && t.len() < TRIES && peers.iter().flatten().any(other) {
-                out.extend(dis.into_iter().map(|ip| (p as u32, ip)));
+                out.avoid.extend(dis.into_iter().map(|ip| (p as u32, ip)));
                 continue;
             }
             // Одна неудача бывает и случайной.
@@ -471,13 +492,13 @@ impl Blame {
                 case.till = now + (need.clamp(ALONE.0, ALONE.1) << case.round.min(5)).min(ALONE.1);
                 case.alone.push(new);
                 case.busy = true;
-                anew.push(p);
+                out.anew.push(p);
             }
             if let Some(&one) = case.alone.last() {
-                out.extend(peers.iter().flatten().map(|q| (p as u32, q.ip())).filter(|x| x.1 != one));
+                out.only.insert(p as u32, one);
             }
         }
-        (out, anew)
+        out
     }
 }
 
@@ -1079,8 +1100,28 @@ pub(crate) mod tests {
 
     /// Кому сейчас поручен кусок 0 и начинать ли его заново.
     fn alone(b: &mut Blame, v: &mut Peers, now: u64) -> (Vec<IpAddr>, bool) {
-        let (avoid, anew) = b.avoid(v, &pick(8), now);
-        (v.iter().flatten().map(|q| q.ip()).filter(|a| !avoid.contains(&(0, *a))).collect(), !anew.is_empty())
+        let o = b.avoid(v, &pick(8), now);
+        let mut p = pick(8);
+        (p.avoid, p.only) = (o.avoid, o.only);
+        assert!(p.only.is_empty() || !p.allows(0, ip(99)), "пришедшему позже поручённый кусок не достаётся");
+        (v.iter().flatten().map(|q| q.ip()).filter(|a| p.allows(0, *a)).collect(), !o.anew.is_empty())
+    }
+
+    #[test]
+    fn one_address_does_not_take_all_the_seats() {
+        let mut v = rated(&[1; 14]);
+        v.push(peer(0, None));
+        at(&mut v, 14).seated = false;
+        let full = |v: &Peers, max| Seats { max, ..Seats::default() }.crowded(v, 14);
+        let same = |v: &mut Peers, n: usize, a: &str| {
+            (0..n).chain([14]).for_each(|i| at(v, i).addr = SocketAddr::new(a.parse().unwrap(), 1 + i as u16));
+        };
+        same(&mut v, 3, "93.184.216.34");
+        assert!(!full(&v, 25));
+        same(&mut v, 4, "93.184.216.34");
+        assert!(full(&v, 25) && !full(&v, 50), "пока мест много, берём всех");
+        same(&mut v, 4, "192.168.1.2");
+        assert!(!full(&v, 25), "домашний");
     }
 
     /// Спорят все, кто отдаёт: кусок берём целиком у одного, и виновный находится.
@@ -1090,7 +1131,7 @@ pub(crate) mod tests {
         let mut v = rated(&[9, 5, 4]);
         let mut b = Blame::default();
         assert!(b.checked(&failed([9, 1, 1]), vec![m, x, y]).is_empty());
-        assert!(b.avoid(&mut v, &pick(8), T).0.is_empty(), "одна неудача ещё ни о чём не говорит");
+        assert!(alone(&mut b, &mut v, T).0.len() == 3, "одна неудача ещё ни о чём не говорит");
         assert!(b.checked(&failed([1, 9, 1]), vec![y, m, x]).is_empty());
         let (first, _) = alone(&mut b, &mut v, T);
         assert_eq!(first.len(), 1, "просим у одного");

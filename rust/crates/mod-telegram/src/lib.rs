@@ -100,6 +100,7 @@ fn run(bot: &Arc<Bot>, mut source: Source) {
         if let Some(c) = source.fresh() {
             bot.renew(c);
         }
+        bot.found.sweep();
         let was = offset;
         for u in all {
             let Some(id) = u["update_id"].as_i64() else { continue };

@@ -1,5 +1,6 @@
 //! Правка `torrserver.conf` со страницы: проверка, запись, отмена и сброс. Рядом с файлом лежат
-//! `.bak` — каким он был до последней правки, и `.good` — с каким сервер работал перед перезапуском.
+//! `.bak` — каким он был до последней правки, `.good` — с каким сервер работал перед перезапуском,
+//! `.last` — последний принятый, на случай, если файл окажется пустым, и `.bad` — сам пустой файл.
 
 use crate::conf::{Conf, is_rule, unquote};
 use crate::keys::{Apply, KEYS, Kind, PACE, find, module_keys, refuses, yes_no};
@@ -594,6 +595,7 @@ impl Config {
         }
         (s.disk, s.live) = (ch.conf, live);
         self.refresh(&mut s);
+        self.save_last(&mut s, &ch.text);
         Ok(())
     }
 
@@ -671,10 +673,92 @@ impl Config {
                 let _ = ts_sys::remove(&good); // что было в непрочитанном файле, не известно: возвращать нечего
                 continue;
             }
-            ts_sys::save(&good, was)?;
+            if name == SECRETS { ts_sys::save_secret(&good, was)? } else { ts_sys::save(&good, was)? }
         }
         Ok(())
     }
+}
+
+impl Config {
+    /// Файл при запуске оказался пустым: пишет вместо него последние рабочие настройки, с ними сервер
+    /// уже и запущен, а если копии нет — образец, как при установке. `None` — файл не пуст, его нет
+    /// или менять настройки нельзя; иначе — строка для журнала.
+    pub fn refill(&self, sample: &str) -> Option<String> {
+        if self.read_only() {
+            return None;
+        }
+        let (mut s, path) = (self.state(), self.path());
+        // Пуст и при запуске, и сейчас: настройки, которые мы уже прочли, не затираем.
+        let empty = std::mem::take(&mut s.empty);
+        let last = s.boot.clone().filter(|b| !blank(b));
+        let text = last.as_deref().unwrap_or(sample);
+        let was = fs::read(&path).ok().filter(|b| empty && blank(&String::from_utf8_lossy(b)))?;
+        let real = fs::canonicalize(&path).ok().filter(|p| p.is_file())?; // не ссылка на /dev/null
+        let mut kept = false;
+        // Закрытый от записи не подменяем. И не через `write_file`: он положил бы пустой файл в `.bak`,
+        // а там могут быть прежние настройки.
+        let r = OpenOptions::new().write(true).open(&real).and_then(|_| {
+            kept = ts_sys::save(&with_end(&path, ".bad"), &was).is_ok();
+            put(&real, text.as_bytes(), Some(&was))
+        });
+        if let Err(e) = r {
+            let what = if last.is_some() { "последние рабочие" } else { "обычные" };
+            return Some(format!("ОШИБКА: {NAME} пуст, замена ему не записана ({e}); действуют {what} настройки"));
+        }
+        let bad = if kept { format!("; прежний — в {NAME}.bad") } else { String::new() };
+        if last.is_some() {
+            s.stamp = stamp(&path);
+            return Some(format!("ОШИБКА: {NAME} был пуст, в него возвращены последние рабочие настройки{bad}"));
+        }
+        (s.boot, s.disk, s.stamp) = (Some(sample.into()), Conf::parse(sample), stamp(&path));
+        let mut note = format!("ОШИБКА: {NAME} был пуст, вместо него записан образец с обычными настройками, как при установке{bad}");
+        if fs::read_to_string(with_end(&path, ".bak")).is_ok_and(|b| !Conf::parse(&b).lines.is_empty()) {
+            note += &format!(". Настройки до последней правки со страницы — в {NAME}.bak");
+        }
+        note += ". Если в нём были свои порт, прокси или список, кого пускать, впишите их заново";
+        if !s.now.module("password") {
+            note += ". Пароль сейчас не спрашивается: если он был, задайте его заново";
+        }
+        Some(note)
+    }
+
+    /// Сервер запустился: этот файл рабочий. Файла нет — нет и копии: без него запустились нарочно.
+    pub fn keep_last(&self) {
+        let mut s = self.state();
+        match s.boot.clone() {
+            _ if s.last_new => {} // пока запускались, файл уже поправили
+            Some(text) => self.save_last(&mut s, &text),
+            None if !s.lost && !s.now.yes("server.read_only") => drop(ts_sys::remove(&with_end(&self.path(), LAST))),
+            None => {}
+        }
+    }
+
+    /// Не записалась — убираем и прежнюю: она вернула бы старый пароль или список, кого пускать.
+    pub(crate) fn save_last(&self, s: &mut State, text: &str) {
+        s.last_new = true;
+        let path = with_end(&self.path(), LAST);
+        if blank(text) || s.now.yes("server.read_only") || fs::read(&path).ok().as_deref() == Some(text.as_bytes()) {
+            return;
+        }
+        if let Err(e) = ts_sys::save(&path, text.as_bytes()) {
+            let left =
+                if ts_sys::remove(&path).is_err() { ", а прежняя не удалена и уже устарела" } else { "" };
+            ts_sys::log!("ОШИБКА: копия {NAME} на случай, если он окажется пустым, не записана: {e}{left}");
+        }
+    }
+}
+
+pub(crate) const LAST: &str = ".last";
+
+/// Последние рабочие настройки, если есть.
+pub(crate) fn last(dir: &Path) -> Option<String> {
+    let bytes = fs::read(with_end(&dir.join(NAME), LAST)).and_then(crate::fit).ok()?;
+    String::from_utf8(bytes).ok().filter(|t| !blank(t))
+}
+
+/// В файле нет ничего, кроме пробелов и пустых строк.
+pub(crate) fn blank(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}').trim().is_empty()
 }
 
 fn plain_default(id: &str) -> String {
@@ -709,6 +793,10 @@ pub fn restore_good(dir: &Path) -> io::Result<bool> {
         };
         if !same {
             write_file(&path, &good)?;
+            if name == SECRETS {
+                // В Windows новый файл видят все, кому видна папка.
+                [path.clone(), with_end(&path, ".bak")].iter().filter(|p| p.exists()).for_each(|p| drop(ts_sys::only_owner(p)));
+            }
             changed = true;
         }
     }
@@ -716,22 +804,35 @@ pub fn restore_good(dir: &Path) -> io::Result<bool> {
     Ok(changed)
 }
 
-/// `--reset-settings`: обычные настройки без запуска сервера, для случая, когда страница не
+/// `--reset-settings`: образец, как при установке, без запуска сервера, для случая, когда страница не
 /// открывается. Прежние файлы остаются с окончанием `.bak`. Раздачи и отметки не трогает.
-pub fn reset_files(dir: &Path) -> io::Result<()> {
+pub fn reset_files(dir: &Path, sample: &str) -> io::Result<()> {
     if ![NAME, OLD, SECRETS].iter().any(|n| dir.join(n).exists()) {
         return Err(io::Error::new(ErrorKind::NotFound, "здесь нет файлов настроек, укажите папку ключом --path"));
     }
     let path = dir.join(NAME);
-    match fs::read(&path) {
-        Ok(b) => {
-            let mut t = Text::new(&String::from_utf8_lossy(&b));
-            t.all_off();
-            // Файл в UTF-16 не прочесть и после сброса: вместо него пишем новый.
-            write_conf(&path, &if b.contains(&0) { NEW.into() } else { t.to_string() })?;
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
+    let last = with_end(&path, LAST);
+    let old = match fs::read(&path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(e),
+    };
+    // После отключения питания файл бывает и из одних нулей.
+    let spent = old.as_deref().is_none_or(|b| blank(&String::from_utf8_lossy(b).replace('\0', "")));
+    if spent {
+        // Прежние настройки могли уцелеть в `.bak` или в копии: пустым их не затираем.
+        if let Some(b) = &old {
+            let real = fs::canonicalize(&path).unwrap_or(path.clone());
+            OpenOptions::new().write(true).open(&real)?;
+            put(&real, sample.as_bytes(), Some(b))?;
+        }
+        match fs::rename(&last, with_end(&path, ".bak")) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    } else {
+        write_conf(&path, sample)?;
+        ts_sys::remove(&last)?; // копия вернула бы то, что сейчас сбросили
     }
     for name in [OLD, SECRETS] {
         match fs::rename(dir.join(name), dir.join(format!("{name}.bak"))) {
@@ -772,14 +873,19 @@ fn write_file(path: &Path, text: &[u8]) -> io::Result<()> {
     if bak != text {
         ts_sys::save(&with_end(path, ".bak"), bak).or_else(|e| if closed(&e) { Ok(()) } else { Err(e) })?;
     }
-    let r = ts_sys::save(&real, text);
-    let (Err(e), Some(old)) = (&r, &old) else { return r };
+    put(&real, text, old.as_deref())
+}
+
+/// `old` — что в файле сейчас, `None` — файла нет.
+fn put(real: &Path, text: &[u8], old: Option<&[u8]>) -> io::Result<()> {
+    let r = ts_sys::save(real, text);
+    let (Err(e), Some(old)) = (&r, old) else { return r };
     // Файл подключён в контейнер отдельно или папка закрыта: подменить его нельзя, пишем внутрь.
     if !closed(e) && !matches!(e.kind(), ErrorKind::ResourceBusy | ErrorKind::CrossesDevices) {
         return r;
     }
-    overwrite(&real, text).inspect_err(|_| {
-        let _ = overwrite(&real, old);
+    overwrite(real, text).inspect_err(|_| {
+        let _ = overwrite(real, old);
     })
 }
 

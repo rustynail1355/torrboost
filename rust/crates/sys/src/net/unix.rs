@@ -92,7 +92,7 @@ impl Udp {
             iov[i] = libc::iovec { iov_base: self.buf[i].as_mut_ptr() as _, iov_len: PACKET };
             let h = &mut msg[i].msg_hdr;
             (h.msg_iov, h.msg_iovlen) = (&mut iov[i], 1);
-            (h.msg_name, h.msg_namelen) = (&mut self.addr[i] as *mut _ as _, size_of::<libc::sockaddr_in6>() as u32);
+            (h.msg_name, h.msg_namelen) = (&mut self.addr[i] as *mut _ as _, size_of::<libc::sockaddr_in6>() as _);
         }
         let n =
             unsafe { libc::recvmmsg(self.s.as_raw_fd(), msg.as_mut_ptr(), BATCH as u32, libc::MSG_DONTWAIT as _, std::ptr::null_mut()) };
@@ -121,7 +121,7 @@ impl Udp {
                 iov[i] = libc::iovec { iov_base: buf[a..b].as_ptr() as _, iov_len: b - a };
                 let h = &mut msg[i].msg_hdr;
                 (h.msg_iov, h.msg_iovlen) = (&mut iov[i], 1);
-                (h.msg_name, h.msg_namelen) = (&mut to[i] as *mut _ as _, size as u32);
+                (h.msg_name, h.msg_namelen) = (&mut to[i] as *mut _ as _, size as _);
             }
             let n = unsafe { libc::sendmmsg(self.s.as_raw_fd(), msg.as_mut_ptr(), part.len() as u32, libc::MSG_DONTWAIT as _) };
             at += n.max(1) as usize;

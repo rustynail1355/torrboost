@@ -106,7 +106,7 @@ impl List {
                 from.insert(0, (u.clone(), Trust::Settings));
             }
             // Прокси настроен — только через него, для чего бы его ни поставили.
-            let road = Arc::new(Road { proxy: proxy.clone(), ..Road::default() });
+            let road = Arc::new(Road { proxy: proxy.clone(), public: crate::find::public(set), ..Road::default() });
             let net = Net { own_port: set.own_port, v6: set.ipv6 };
             let (tx, rx) = channel();
             self.work = Some((rx, road.clone(), now + LOST));

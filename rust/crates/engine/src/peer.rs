@@ -827,7 +827,7 @@ impl Peer {
         cx.blocks += 1;
         // Отнятое у медленного просили мы сами: оно не лишнее, даже если другой успел раньше.
         let taken = if asked.is_none() { self.taken.iter().position(|q| q.0 == r).map(|i| self.taken.swap_remove(i).1) } else { None };
-        let welcome = taken == Some(true) && !cx.pick.avoid.contains(&(r.piece, self.ip()));
+        let welcome = taken == Some(true) && cx.pick.allows(r.piece, self.ip());
         if welcome {
             cx.pick.came_late(r);
         }

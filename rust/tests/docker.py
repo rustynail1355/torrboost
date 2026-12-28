@@ -170,7 +170,7 @@ def tests():
     say("файл настроек положен", b.run("test", "-s", "/opt/ts/config/torrserver.conf").returncode, 0)
     say("проверка здоровья", b.health(), 0)
     ver = b.run("torrserver", "--version").stdout.split()[-1]
-    say("версия программы и метки образа одна", (ver, sh("docker", "image", "inspect", "-f", '{{index .Config.Labels "org.opencontainers.image.version"}}', IMG).stdout.strip()), lambda p: p[0] == p[1] and p[0].startswith("3.0.0"))
+    say("версия программы и метки образа одна", (ver, sh("docker", "image", "inspect", "-f", '{{index .Config.Labels "org.opencontainers.image.version"}}', IMG).stdout.strip()), lambda p: p[0] == p[1] and re.match(r"\d+\.\d+\.\d+", p[0]))
     say("сервер — первый процесс", b.run("cat", "/proc/1/comm").stdout.strip(), "torrserver")
     say("остановка: код и срок", b.stop(), lambda r: r[0] == "0" and r[1] < 10); b.rm()
 

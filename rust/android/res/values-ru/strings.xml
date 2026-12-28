@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="start">Запустить</string>
+    <string name="stop">Остановить</string>
+    <string name="on">Сервер работает</string>
+    <string name="off">Сервер остановлен</string>
+    <string name="starting">Запускается…</string>
+    <string name="stopping">Останавливается…</string>
+    <string name="failed">Сервер не запустился, пробуем ещё</string>
+    <string name="hint_on">Откройте этот адрес на телефоне или компьютере в той же сети либо впишите его в плеер. После включения устройства сервер запустится сам.</string>
+    <string name="hint_off">Сам не запустится, пока вы не нажмёте «Запустить».</string>
+    <string name="hint_later">Остановлен не этой кнопкой. После включения устройства запустится сам.</string>
+    <string name="no_network">Нет сети</string>
+    <string name="channel">Сервер</string>
+    <string name="notification">Сервер работает</string>
+    <string name="about">Свободная программа, GNU GPL 3.0. Исходный код: %s</string>
+    <string name="port">Порт</string>
+    <string name="save">Сменить</string>
+    <string name="port_hint">Меняйте, если порт занят другой программой. После смены впишите новый адрес в плеер.</string>
+    <string name="port_range">Нужно число от %1$d до %2$d.</string>
+    <string name="port_wait">Сервер запускается или останавливается. Повторите через несколько секунд.</string>
+    <string name="port_same">Этот порт уже выбран.</string>
+    <string name="port_saved">Порт %1$d свободен и сохранён. Сервер начнёт с него, когда вы его запустите.</string>
+    <string name="port_restart">Порт %1$d свободен и сохранён, сервер перезапускается. Впишите новый адрес в плеер.</string>
+    <string name="port_not_saved">Порт не сохранён: не удалось записать файл настроек.</string>
+    <string name="busy">Порт %1$d занят другой программой. Впишите другой.</string>
+    <string name="busy_try">Порт %1$d занят другой программой. Впишите другой, например %2$d: он свободен.</string>
+</resources>

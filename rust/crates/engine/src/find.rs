@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 pub use ts_client::home;
 use ts_client::neighbour;
-use ts_contract::{OWN_HEADER, ProxyMode};
+use ts_contract::{OWN_HEADER, ProxyMode, PublicIp, Settings};
 
 pub struct Me {
     pub ih: [u8; 20],
@@ -30,6 +30,8 @@ pub struct Road {
     pub proxy: Option<Arc<Proxy>>,
     /// Кого список запрещает спрашивать.
     pub blocked: Blocked,
+    /// Внешние адреса своего роутера, если они вписаны в настройках: это тоже дом.
+    pub public: Vec<IpAddr>,
     /// Раздачу закрыли или дорогу сменили: новых соединений не начинать, начатое бросить.
     pub gone: AtomicBool,
 }
@@ -100,31 +102,36 @@ pub enum Trust {
 }
 
 impl Trust {
-    pub fn fits(self, a: &Addr, path: &str) -> bool {
+    /// `own` — внешние адреса своего роутера.
+    pub fn fits(self, a: &Addr, path: &str, own: &[IpAddr]) -> bool {
         match self {
             Trust::User | Trust::Settings => true,
-            Trust::Torrent => home_tracker(a, path),
-            Trust::List | Trust::Web => crate::dial::fit(a) && !near(a) && !mine(a.ip()),
+            Trust::Torrent => home_tracker(path) || !near(a, own),
+            Trust::List | Trust::Web => crate::dial::fit(a) && !near(a, own) && !mine(a.ip()),
         }
     }
 }
 
-/// Дом: домашняя сеть, эта машина, сосед по IPv6.
-fn near(a: &Addr) -> bool {
-    home(a.ip()) || neighbour(a.ip())
+/// Дом: домашняя сеть, эта машина, сосед по IPv6, внешний адрес роутера (многие отвечают по нему и изнутри).
+fn near(a: &Addr, own: &[IpAddr]) -> bool {
+    home(a.ip()) || own.contains(&a.ip()) || neighbour(a.ip())
+}
+
+/// Внешние адреса, которые человек назвал в настройках.
+pub fn public(set: &Settings) -> Vec<IpAddr> {
+    [&set.public_ipv4, &set.public_ipv6].into_iter().filter_map(|p| if let PublicIp::Is(ip) = p { Some(*ip) } else { None }).collect()
 }
 
 /// Дома трекером бывает только `/announce` или `/<ключ>/announce`: иначе раздача могла бы дёргать роутер и другие службы.
-fn home_tracker(a: &Addr, path: &str) -> bool {
+fn home_tracker(path: &str) -> bool {
     let file = |f: &str| matches!(f, "announce" | "announce.php");
     let key = |k: &str| k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
     let parts: Vec<&str> = path.split('?').next().unwrap_or("").split('/').collect();
-    let fine = match parts[..] {
+    match parts[..] {
         [f] => file(f),
         [k, f] => key(k) && file(f),
         _ => false,
-    };
-    fine || !near(a)
+    }
 }
 
 /// GET по http или https; тело ответа, не больше `max` и не дольше 30 с. `tracker` — адрес взят из раздачи, иначе из ссылки.
@@ -248,18 +255,19 @@ pub fn get_once(url: &str, road: &Road, ask: &Ask) -> Result<(Answer, bool), Fai
     let c: Box<dyn Stream> = match &road.proxy {
         Some(p) => {
             let port = port.parse().map_err(|_| Fail::Address)?;
-            if !fits_afar(bare, port, path, net, trust, p.mode == ProxyMode::All) || road.gone.load(Relaxed) {
+            let all = p.mode == ProxyMode::All;
+            if !fits_afar(bare, port, path, net, trust, all, &road.public) || road.gone.load(Relaxed) {
                 return Err(Fail::Refused);
             }
             if bare.parse().is_ok_and(|ip| road.blocked.has(ip)) {
                 return Err(Fail::Refused);
             }
             // Нужно только ссылке человека: остальным домой и так нельзя.
-            far = trust == Trust::User && fits_afar(bare, port, "", net, Trust::Torrent, p.mode == ProxyMode::All);
+            far = trust == Trust::User && fits_afar(bare, port, "", net, Trust::Torrent, all, &road.public);
             // Имя из скачанного списка прокси мог бы понять по-своему, как домашнее: называем ему проверенный адрес.
             // Идёт через прокси всё — имя сами не узнаём, остаётся судить по его виду.
             let known = if matches!(trust, Trust::List | Trust::Web) && p.mode != ProxyMode::All {
-                let a = find().into_iter().next().filter(|a| trust.fits(a, path) && !road.blocked.has(a.ip()));
+                let a = find().into_iter().next().filter(|a| trust.fits(a, path, &road.public) && !road.blocked.has(a.ip()));
                 Some(a.ok_or(Fail::Refused)?)
             } else {
                 None
@@ -280,12 +288,12 @@ pub fn get_once(url: &str, road: &Road, ask: &Ask) -> Result<(Answer, bool), Fai
                 if road.gone.load(Relaxed) {
                     return Err(Fail::NoAnswer);
                 }
-                if !trust.fits(a, path) || road.blocked.has(a.ip()) {
+                if !trust.fits(a, path, &road.public) || road.blocked.has(a.ip()) {
                     continue;
                 }
                 c = Timed::connect(a, wait).ok();
                 if c.is_some() {
-                    far = !near(a);
+                    far = !near(a, &road.public);
                     break;
                 }
                 why = Fail::NoAnswer;
@@ -306,8 +314,8 @@ pub fn get_once(url: &str, road: &Road, ask: &Ask) -> Result<(Answer, bool), Fai
 
 /// То же правило о домашних адресах, когда имя узнаёт прокси. `hidden` — сами мы имя не спрашиваем: его увидел бы
 /// провайдер, поэтому судим по виду имени.
-fn fits_afar(name: &str, port: u16, path: &str, net: Net, trust: Trust, hidden: bool) -> bool {
-    let fits = |a: Addr| net.allowed(&a) && trust.fits(&a, path);
+fn fits_afar(name: &str, port: u16, path: &str, net: Net, trust: Trust, hidden: bool, own: &[IpAddr]) -> bool {
+    let fits = |a: Addr| net.allowed(&a) && trust.fits(&a, path, own);
     if let Ok(ip) = name.parse::<IpAddr>() {
         return fits(ts_sys::net::plain((ip, port).into()));
     }
@@ -594,11 +602,16 @@ mod tests {
             assert!(!at(a), "{a}");
         }
         let inside: Addr = "100.64.0.1:80".parse().unwrap();
-        assert!(!Trust::Torrent.fits(&inside, "x") && Trust::Torrent.fits(&inside, "announce"));
+        assert!(!Trust::Torrent.fits(&inside, "x", &[]) && Trust::Torrent.fits(&inside, "announce", &[]));
         for path in ["announce", "announce?k=/x", "announce.php?k=1", "some-Key_1/announce"] {
-            assert!(home_tracker(&inside, path), "{path}");
+            assert!(home_tracker(path), "{path}");
         }
-        assert!(home_tracker(&"9.9.9.9:80".parse().unwrap(), "a/b/x.cgi/announce"), "в интернете путь любой");
+        let out: Addr = "9.9.9.9:80".parse().unwrap();
+        assert!(Trust::Torrent.fits(&out, "a/b/x.cgi/announce", &[]), "в интернете путь любой");
+        // Внешний адрес своего роутера — тоже дом: по нему отвечает и его страница.
+        let own = [out.ip()];
+        assert!(!Trust::Torrent.fits(&out, "cgi-bin/x", &own) && Trust::Torrent.fits(&out, "announce", &own));
+        assert!(!Trust::List.fits(&out, "announce", &own) && !Trust::Web.fits(&out, "x", &own));
     }
 
     #[test]
@@ -724,9 +737,9 @@ mod tests {
             ("::ffff:192.168.1.1", "x", true, false),
             ("no-such-name.invalid", "x", false, true),
         ] {
-            assert_eq!(fits_afar(name, 80, path, net, Trust::Torrent, hidden), ok, "{name}/{path}");
+            assert_eq!(fits_afar(name, 80, path, net, Trust::Torrent, hidden, &[]), ok, "{name}/{path}");
         }
-        assert!(!fits_afar("127.0.0.1", 9, "announce", net, Trust::Torrent, true), "свой же порт");
+        assert!(!fits_afar("127.0.0.1", 9, "announce", net, Trust::Torrent, true, &[]), "свой же порт");
     }
 
     /// Скачанный список домой не пускаем совсем, даже на `announce`; и перенаправлением тоже.
@@ -742,12 +755,12 @@ mod tests {
             "255.255.255.255:80",
             "[fd00::1]:80",
         ] {
-            assert!([Trust::List, Trust::Web].iter().all(|t| !t.fits(&a.parse().unwrap(), "announce")), "{a}");
+            assert!([Trust::List, Trust::Web].iter().all(|t| !t.fits(&a.parse().unwrap(), "announce", &[])), "{a}");
         }
-        assert!(Trust::List.fits(&"9.9.9.9:80".parse().unwrap(), "x") && Trust::List.fits(&"100.128.0.1:80".parse().unwrap(), "x"));
+        assert!(["9.9.9.9:80", "100.128.0.1:80"].iter().all(|a| Trust::List.fits(&a.parse().unwrap(), "x", &[])));
         let net = Net { own_port: 9, v6: false };
-        assert!(!fits_afar("192.168.1.1", 80, "announce", net, Trust::List, true));
-        assert!(!fits_afar("localhost", 80, "announce", net, Trust::List, false));
+        assert!(!fits_afar("192.168.1.1", 80, "announce", net, Trust::List, true, &[]));
+        assert!(!fits_afar("localhost", 80, "announce", net, Trust::List, false, &[]));
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let home = format!("http://{}/announce", l.local_addr().unwrap());
         l.set_nonblocking(true).unwrap();

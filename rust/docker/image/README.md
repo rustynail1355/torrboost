@@ -4,10 +4,10 @@
 
 ## Взять готовый
 
-На [странице выпусков](https://github.com/rustynail1355/torrserver-boost/releases) лежат образы: `torrserver-boost-3.0.0-docker-amd64.tar.gz` — для обычных ПК и мини-ПК, `…-arm64.tar.gz` — для плат на ARM с 64-битной системой, `torrserver-boost-mini-…` — маленький образ. Скачайте свой и загрузите в Docker:
+На [странице выпусков](https://github.com/rustynail1355/torrserver-boost/releases) лежат образы: `torrserver-boost-3.0.1-docker-amd64.tar.gz` — для обычных ПК и мини-ПК, `…-arm64.tar.gz` — для плат на ARM с 64-битной системой, `torrserver-boost-mini-…` — маленький образ. Скачайте свой и загрузите в Docker:
 
-    docker load < torrserver-boost-3.0.0-docker-amd64.tar.gz
-    docker tag torrserver-boost:3.0.0-amd64 torrserver-boost:3.0.0
+    docker load < torrserver-boost-3.0.1-docker-amd64.tar.gz
+    docker tag torrserver-boost:3.0.1-amd64 torrserver-boost:3.0.1
 
 Вторая команда даёт образу короткое имя, оно стоит в примерах ниже. Для ARM в обеих командах — `arm64`.
 
@@ -17,9 +17,9 @@
 
     ./build.sh docker
 
-Получатся `torrserver-boost:3.0.0` (для процессора этой машины), `…-amd64` и `…-arm64`; если собирать не с метки `v3.0.0`, к номеру добавится `-dev`. Образы остаются в вашем Docker, наружу ничего не отправляется.
+Получатся `torrserver-boost:3.0.1` (для процессора этой машины), `…-amd64` и `…-arm64`; если собирать не с метки `v3.0.1`, к номеру добавится `-dev`. Образы остаются в вашем Docker, наружу ничего не отправляется.
 
-На другую машину: `docker save torrserver-boost:3.0.0-arm64 | gzip > boost.tgz`, там `docker load < boost.tgz`.
+На другую машину: `docker save torrserver-boost:3.0.1-arm64 | gzip > boost.tgz`, там `docker load < boost.tgz`.
 
 Маленький образ, Boost Mini: `./build.sh mini`, получится `torrserver-boost-mini`. В нём сервер, веб-страница и пароль; остальных модулей, `ffmpeg` и `ffprobe` нет, папки и запуск те же. Переменные этих модулей (`TS_WEBDAV_ENABLE`, `TS_TORR_DIR`, `TS_FUSE_PATH`, `TS_TELEGRAM_TOKEN`) не действуют, об этом сказано в журнале. С `TS_SSL_ENABLE=1` или с белым списком адресов в `settings.json` он не запустится: ни HTTPS, ни этого списка в нём нет.
 
@@ -27,7 +27,7 @@
 
 Попробовать, ничего не настраивая (кэш в памяти, настройки и список раздач пропадут вместе с контейнером):
 
-    docker run -d --name torrserver --log-opt max-size=10m --log-opt max-file=3 -p 0.0.0.0:8090:8090 torrserver-boost:3.0.0
+    docker run -d --name torrserver --log-opt max-size=10m --log-opt max-file=3 -p 0.0.0.0:8090:8090 torrserver-boost:3.0.1
 
 Насовсем: возьмите [compose.yml](compose.yml), рядом с ним
 

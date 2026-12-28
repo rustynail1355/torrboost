@@ -42,6 +42,9 @@ struct Item {
     peers: String,
 }
 
+/// Название длиннее не покажет никто, а в ответе оно стоит дважды, и каждая скобка в нём занимает шесть знаков.
+const TITLE: usize = 1000;
+
 fn num(s: &str) -> i64 {
     s.trim().parse().unwrap_or(0)
 }
@@ -133,7 +136,11 @@ impl Item {
         })
     }
 
-    fn found(self) -> Found {
+    fn found(mut self) -> Found {
+        if let Some((at, _)) = self.title.char_indices().nth(TITLE) {
+            self.title.truncate(at);
+            self.title.shrink_to_fit();
+        }
         let (link, len) = self.enclosure.unwrap_or((self.link, self.size));
         let magnet = if self.magnet.is_empty() && link.starts_with("magnet:") { link.clone() } else { self.magnet };
         Found {
@@ -243,6 +250,8 @@ mod tests {
         assert_eq!(found(r#"<error code="100" description="Invalid API Key"/>"#, 9).err().unwrap(), "api error: Invalid API Key");
         assert!(found("<rss><channel/></rss>", 9).unwrap().is_empty() && found("<html><body>вход</body></html>", 9).is_err());
         assert!(found("<rss><channel><item>", 9).is_err());
+        let long = format!("<rss><channel><item><title><![CDATA[{}]]></title></item></channel></rss>", "<я".repeat(TITLE));
+        assert_eq!(found(&long, 9).unwrap()[0].name, "<я".repeat(TITLE / 2));
     }
 
     /// Что бы ни прислал сервер, поиск не падает.

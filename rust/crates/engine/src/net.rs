@@ -26,7 +26,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
-use ts_contract::{Hash, Peer as PeerInfo, PublicIp, Settings, Trackers};
+use ts_contract::{Hash, Peer as PeerInfo, Settings, Trackers};
 use ts_sys::net::{BATCH, Event, Poll, Socket, Udp, accept};
 
 const UDP: u64 = u64::MAX;
@@ -566,13 +566,11 @@ impl Net {
     /// Кем мы представляемся в этой раздаче.
     fn me(&self, ih: [u8; 20]) -> Me {
         let set = &self.w.set;
-        let public =
-            [&set.public_ipv4, &set.public_ipv6].into_iter().filter_map(|p| if let PublicIp::Is(ip) = p { Some(*ip) } else { None });
-        let proxy = self.w.proxy.clone();
-        let (net, road) =
-            (Outside { own_port: set.own_port, v6: set.ipv6 }, Road { proxy, blocked: self.w.blocked.clone(), ..Road::default() });
+        let public = crate::find::public(set);
+        let net = Outside { own_port: set.own_port, v6: set.ipv6 };
+        let road = Road { proxy: self.w.proxy.clone(), blocked: self.w.blocked.clone(), public: public.clone(), ..Road::default() };
         // За прокси свой адрес не называем: ради этого его и ставят.
-        let public = public.filter(|_| !self.hidden()).collect();
+        let public = if self.hidden() { vec![] } else { public };
         Me { ih, id: self.id, port: self.udp.port(), node: self.node.id, net, road, public, nodes: self.w.nodes.clone() }
     }
 

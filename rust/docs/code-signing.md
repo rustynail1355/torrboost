@@ -6,11 +6,11 @@ Once the project is accepted: free code signing provided by [SignPath.io](https:
 
 ## What will be signed
 
-Only `torrserver.exe`, the Windows program built from the source code in this repository. Docker images, Linux and Android programs are not signed; check them against `SHA256SUMS` on the release page. FFmpeg, x264 and BusyBox are part of the Docker images only: they are neither inside the Windows program nor signed.
+Only `torrserver.exe`, the Windows program built from the source code in this repository. Docker images, Linux and Android command-line programs are not signed; check them against `SHA256SUMS` on the release page. The Android app is signed with the project's own key, because Android requires it; SignPath has no part in that. FFmpeg, x264 and BusyBox are part of the Docker images only: they are neither inside the Windows program nor signed.
 
 ## How a signed file will be made
 
-Version 3.0.0 was built on the maintainer's own machine, before this process existed.
+Versions 3.0.0 and 3.0.1 were built on the maintainer's own machine and are not signed.
 
 1. A release gets a version tag. GitHub Actions builds `torrserver.exe` from that tag on GitHub's own servers: [workflow](https://github.com/rustynail1355/torrserver-boost/blob/main/.github/workflows/windows.yml).
 2. The same workflow starts the program in Windows and checks its name and version.

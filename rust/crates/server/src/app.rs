@@ -165,15 +165,15 @@ impl App {
         }
     }
 
-    /// Прокси из настроек.
-    pub(crate) fn proxy(&self) -> Option<ts_contract::Proxy> {
-        crate::settings::engine(&self.conf.now(), self.own_port).proxy
+    /// Настройки, с которыми качалка ходит в сеть.
+    pub(crate) fn engine_set(&self) -> ts_contract::Settings {
+        crate::settings::engine(&self.conf.now(), self.own_port)
     }
 
     /// Качалка работает, и такой прокси ей годится.
     pub(crate) fn ready(&self) -> ts_contract::Result<()> {
         self.lib.engine()?;
-        ts_engine::refusal(self.proxy().as_ref()).map_or(Ok(()), |why| Err(ts_contract::Error::Unsupported(why)))
+        ts_engine::refusal(self.engine_set().proxy.as_ref()).map_or(Ok(()), |why| Err(ts_contract::Error::Unsupported(why)))
     }
 
     /// Раз в секунду записывает в базу раздачи, у которых появилось описание, и закрывает те, что
@@ -354,7 +354,7 @@ impl App {
                 let save = q.flag("save_to_db")?;
                 let asked = q.card()?;
                 self.ready().map_err(failed)?;
-                let (src, card) = links::read(&link, self.own_port, false, self.proxy().as_ref())?;
+                let (src, card) = links::read(&link, self.own_port, false, Some(&self.engine_set()))?;
                 let mut card = asked.or(card);
                 if card.title.is_empty() && src.info.is_empty() {
                     card.title = links::title(&src.name);

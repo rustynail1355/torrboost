@@ -726,6 +726,222 @@ fn empty_file_is_not_taken() {
     assert!(p.c.now().engine().proxy.is_some() && page("").c.prepare(&map(&[("peers.dht", "no")])).is_ok());
 }
 
+/// Пустой при запуске файл становится образцом, а всё, что могло уцелеть рядом, остаётся.
+#[test]
+fn empty_file_becomes_sample() {
+    let near = |p: &Page, end: &str| fs::read_to_string(p.dir.join(format!("{NAME}{end}"))).unwrap();
+    for empty in ["", " \r\n", "\u{feff}\n"] {
+        let dir = folder();
+        fs::write(dir.join(NAME), empty).unwrap();
+        fs::write(dir.join("torrserver.conf.bak"), "[password]\npassword = тайна\n").unwrap();
+        let mut p = Page { c: Config::open_with(&dir, &[], None).unwrap().0, dir };
+        let note = p.c.refill(EXAMPLE).unwrap();
+        assert!(note.contains(".bad") && note.contains(".bak") && note.contains("Пароль сейчас") && !note.contains("тайна"), "{note}");
+        assert_eq!((p.text().as_str(), near(&p, ".bad").as_str()), (EXAMPLE, empty));
+        assert!(near(&p, ".bak").contains("тайна") && p.c.poll().is_none() && p.c.refill(EXAMPLE).is_none());
+        // настройки обычные, страница пишет дальше уже в образец
+        assert!(p.c.problems().is_empty() && p.c.now().num("server.port") == 8090.);
+        p.save(&[("peers.dht", "no")]);
+        assert!(p.text().contains("# ") && p.text().lines().count() >= EXAMPLE.lines().count());
+        p.c.keep_good().unwrap();
+        assert_eq!(near(&p, ".good"), EXAMPLE);
+        p.again();
+        assert!(!p.c.now().yes("peers.dht") && p.c.refill(EXAMPLE).is_none());
+    }
+}
+
+/// Образец не пишется туда, где файла нет, где в нём что-то есть и где менять настройки запрещено.
+#[test]
+fn sample_only_for_empty() {
+    for text in ["# моё\n", "[peers]\ndht = no\n", "\0\0\0"] {
+        let p = page(text);
+        assert_eq!((p.c.refill(EXAMPLE), p.text().as_str()), (None, text));
+    }
+    let p = page("");
+    assert!(p.c.refill(EXAMPLE).is_none() && !p.dir.join(NAME).exists());
+    fs::write(p.dir.join(NAME), "").unwrap();
+    let ro = Config::open_with(&p.dir, &[("server.read_only", "yes".into())], None).unwrap().0;
+    assert!(ro.refill(EXAMPLE).is_none() && p.text().is_empty());
+    // файл обнулили уже после чтения: действуют прочитанные настройки
+    let p = page("[network]\nproxy = socks5://h:1\n");
+    fs::write(p.dir.join(NAME), "").unwrap();
+    assert!(p.c.refill(EXAMPLE).is_none() && p.text().is_empty() && p.c.now().engine().proxy.is_some());
+}
+
+/// Закрытый от записи файл не подменяется и мимо него, через папку.
+#[test]
+fn closed_empty_file_stays() {
+    let dir = folder();
+    let path = dir.join(NAME);
+    fs::write(&path, "").unwrap();
+    let mut rights = fs::metadata(&path).unwrap().permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(&path, rights.clone()).unwrap();
+    let c = Config::open_with(&dir, &[], None).unwrap().0;
+    if fs::OpenOptions::new().write(true).open(&path).is_err() {
+        // от root запись открыта всегда
+        assert!(c.refill(EXAMPLE).unwrap().contains("не записана"));
+        assert!(fs::read(&path).unwrap().is_empty() && !dir.join("torrserver.conf.bad").exists());
+    }
+    #[allow(clippy::permissions_set_readonly_false)]
+    rights.set_readonly(false);
+    fs::set_permissions(&path, rights).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Пустой файл возвращается таким, каким сервер его последний раз принял, и пароль с прокси действуют сразу.
+#[test]
+fn empty_file_gets_last_settings() {
+    let mut p = page("[password]\npassword = п\n[network]\nproxy = socks5://h:1\n");
+    let last = |p: &Page| fs::read_to_string(p.dir.join("torrserver.conf.last"));
+    assert!(last(&p).is_err(), "до удачного запуска копии нет");
+    p.c.keep_last();
+    let empty = |p: &mut Page| {
+        fs::write(p.dir.join(NAME), "").unwrap();
+        p.again();
+        assert!(p.c.now().module("password") && p.c.now().engine().proxy.is_some(), "ещё до записи файла");
+        let note = p.c.refill(EXAMPLE).unwrap();
+        assert!(note.contains("последние рабочие") && !note.contains("socks5"), "{note}");
+        assert!(p.c.poll().is_none() && p.c.refill(EXAMPLE).is_none());
+        p.c.keep_last();
+    };
+    let was = p.text();
+    empty(&mut p);
+    assert_eq!((p.text(), last(&p).unwrap()), (was.clone(), was));
+    // правка со страницы и руками попадает в копию сразу, с ошибкой — нет
+    p.save(&[("peers.dht", "no")]);
+    assert_eq!(last(&p).unwrap(), p.text());
+    let hand = p.text() + "[server]\nport = 9000\n";
+    fs::write(p.dir.join(NAME), &hand).unwrap();
+    p.c.poll().unwrap();
+    assert_eq!(last(&p).unwrap(), hand);
+    fs::write(p.dir.join(NAME), hand.clone() + "names = ???\nport = x\n").unwrap();
+    p.c.poll().unwrap();
+    assert_eq!(last(&p).unwrap(), hand);
+    empty(&mut p);
+    assert_eq!((p.text(), p.c.now().num("server.port")), (hand, 9000.));
+    // файл опустел на ходу, перезапуск
+    fs::write(p.dir.join(NAME), "").unwrap();
+    p.c.poll().unwrap();
+    p.c.keep_good().unwrap();
+    empty(&mut p);
+    // испорченная копия — всё равно что никакой
+    fs::write(p.dir.join("torrserver.conf.last"), "\0\0").unwrap();
+    fs::write(p.dir.join(NAME), "").unwrap();
+    p.again();
+    assert!(p.c.refill(EXAMPLE).unwrap().contains("образец") && p.text() == EXAMPLE);
+}
+
+/// Копия не бывает старее того, что действует, и не портится негодным файлом.
+#[test]
+fn last_copy_is_never_stale() {
+    let p = page("[server]\nallow = all\n");
+    let path = p.dir.join("torrserver.conf.last");
+    p.save(&[("peers.dht", "no")]);
+    p.c.keep_last(); // запуск закончился позже правки
+    assert_eq!(fs::read_to_string(&path).unwrap(), p.text());
+    for bad in ["# всё одной строкой\r[server]\r", "\0\0"] {
+        fs::write(p.dir.join(NAME), bad).unwrap();
+        assert!(p.c.poll().unwrap()[0].contains("не прочитана"));
+        assert!(fs::read_to_string(&path).unwrap().contains("dht = no"));
+    }
+    // запись не удалась: на месте временного файла папка
+    fs::create_dir_all(p.dir.join("torrserver.conf.last.tmp/x")).unwrap();
+    fs::write(p.dir.join(NAME), "[server]\nallow = home\n").unwrap();
+    p.c.poll().unwrap();
+    assert!(!path.exists());
+}
+
+/// «Только чтение»: копия действует, но на диске ничего не меняется.
+#[test]
+fn last_copy_read_only() {
+    let p = page("[password]\npassword = п\n");
+    p.c.keep_last();
+    fs::write(p.dir.join(NAME), "").unwrap();
+    let (c, notes) = Config::open_with(&p.dir, &[("server.read_only", "yes".into())], None).unwrap();
+    assert!(c.now().module("password") && notes.iter().any(|n| n.contains("из копии")), "{notes:?}");
+    assert!(c.refill(EXAMPLE).is_none() && p.text().is_empty());
+    c.keep_last();
+    assert!(p.dir.join("torrserver.conf.last").exists());
+}
+
+/// Сброс к заводским копия не отменяет: ни кнопка на странице, ни `--reset-settings`, ни удаление файла.
+#[test]
+fn reset_outlives_empty_file() {
+    let start = "[server]\nport = 9000\n[password]\npassword = п\n[cache]\nsize = 2 GB\n[peers]\ndht = no\n";
+    let empty = |p: &mut Page| {
+        fs::write(p.dir.join(NAME), "").unwrap();
+        p.again();
+        p.c.refill(EXAMPLE).unwrap()
+    };
+    // кнопка: обычное всё, кроме порта, доступа, модулей и паролей (№32)
+    let mut p = page(start);
+    p.c.keep_last();
+    p.c.commit(p.c.prepare_reset(Scope::All).unwrap()).unwrap();
+    empty(&mut p);
+    let v = p.c.now();
+    assert_eq!((v.num("cache.size"), v.yes("peers.dht"), v.num("server.port"), v.module("password")), (67108864., true, 9000., true));
+    let usual = page(EXAMPLE);
+    for i in p.c.items().iter().filter(|i| i.key != "server.port") {
+        assert_eq!(i.value, usual.item(&i.key).value, "{}", i.key);
+    }
+    // ключ: образец целиком, пароль тоже снят; прежнее — в .bak
+    let mut p = page(start);
+    p.c.keep_last();
+    reset_files(&p.dir, EXAMPLE).unwrap();
+    assert!(p.text() == EXAMPLE && !p.dir.join("torrserver.conf.last").exists());
+    assert_eq!(fs::read_to_string(p.dir.join("torrserver.conf.bak")).unwrap(), start);
+    p.again();
+    p.c.keep_last();
+    assert!(empty(&mut p).contains("последние рабочие") && p.text() == EXAMPLE && !p.c.now().module("password"));
+    // ключ при пустом файле: прежние настройки не пропадают
+    let p = page(start);
+    p.c.keep_last();
+    fs::write(p.dir.join(NAME), "").unwrap();
+    reset_files(&p.dir, EXAMPLE).unwrap();
+    assert_eq!((p.text().as_str(), fs::read_to_string(p.dir.join("torrserver.conf.bak")).unwrap().as_str()), (EXAMPLE, start));
+    // то же с нулями; без копии прежние настройки только в .bak, и он цел
+    for (left, copy) in [("\0\0\0", true), ("", false), ("\0", false)] {
+        let p = page(start);
+        fs::write(p.dir.join("torrserver.conf.bak"), if copy { "" } else { start }).unwrap();
+        if copy {
+            p.c.keep_last();
+        }
+        fs::write(p.dir.join(NAME), left).unwrap();
+        reset_files(&p.dir, EXAMPLE).unwrap();
+        assert_eq!((p.text().as_str(), fs::read_to_string(p.dir.join("torrserver.conf.bak")).unwrap().as_str()), (EXAMPLE, start));
+        assert!(!p.dir.join("torrserver.conf.last").exists());
+    }
+    // файл удалили
+    let mut p = page(start);
+    p.c.keep_last();
+    fs::remove_file(p.dir.join(NAME)).unwrap();
+    p.again();
+    p.c.keep_last();
+    assert!(empty(&mut p).contains("образец"));
+}
+
+/// Что остаётся от пароля после пустого файла, если копии нет: заданный на странице лежит отдельно и действует, а
+/// вписанный в сам файл пропадает вместе с ним.
+#[test]
+fn password_after_empty_file() {
+    let after = |mut p: Page| {
+        assert!(p.c.now().module("password"));
+        fs::write(p.dir.join(NAME), "").unwrap();
+        let _ = fs::remove_file(p.dir.join("torrserver.conf.last"));
+        p.again();
+        let note = p.c.refill(EXAMPLE).unwrap();
+        p.again();
+        assert_eq!(p.c.now().module("password"), !note.contains("Пароль сейчас"), "{note}");
+        p.c.now().module("password")
+    };
+    let p = page("[server]\nport = 8090\n");
+    p.c.commit(p.c.prepare_modules(&BTreeMap::from([("password".to_string(), map(&[("password", "п")]))])).unwrap()).unwrap();
+    assert!(after(p));
+    assert!(!after(page("[password]\npassword = п\n")));
+    assert!(!after(page("[modules]\npassword = yes\n")), "логины в accs.db сами пароль не включают, №76");
+}
+
 #[test]
 fn hand_edits() {
     let p = page("[speed]\nthen = 100 Mbit\n");
@@ -756,8 +972,9 @@ fn good_copy_and_reset_files() {
     assert_eq!(p.c.now().num("peers.port"), 0.);
     p.c.default_old().unwrap();
     fs::write(p.dir.join("secrets.json"), "{}").unwrap();
-    reset_files(&p.dir).unwrap();
-    assert!(p.text().contains("#size  = 1 GB   # хватает") && Conf::parse(&p.text()).lines.is_empty());
+    let was = p.text();
+    reset_files(&p.dir, EXAMPLE).unwrap();
+    assert_eq!((p.text().as_str(), fs::read_to_string(p.dir.join("torrserver.conf.bak")).unwrap()), (EXAMPLE, was));
     assert!(p.dir.join("settings.json.bak").exists() && p.dir.join("secrets.json.bak").exists());
     p.again();
 }
@@ -903,7 +1120,8 @@ fn typo_does_not_open() {
         "[modules]\nпароль = нет",
         "[modules]\npasword = no",
         "[modules] password = no",
-        "[https]\npassword = yT7",
+        "[network]\nproxy_password = yT7",
+        "[network]\npassive = 2",
         "[password]\npassword: п\n[modules]\npassword = no",
         "[password]\npassword =",
         "[password]\npassword = \"\"",
@@ -961,6 +1179,53 @@ fn typo_in_the_password_header() {
         assert!(p.c.now().module("password") && !all.contains("тайна"), "{text}: {all}");
     }
     assert!(!page("[passwd]\nport = 1\n[server]\nport = 9000").c.now().module("password"));
+}
+
+/// Пароль вписан не в `[password]`: какой он, не гадаем, но сервер не открыт (решение владельца от 28.12.2026).
+#[test]
+fn password_in_a_wrong_section() {
+    for text in [
+        "[server]\npassword = тайна",
+        "[server] password = тайна",
+        "[server]\npasswrd = тайна",
+        "[access] password: тайна",
+        "[password]\nuser = я\n[server] password = тайна",
+        "[server]\npassword: тайна]",
+        "[server]\nport = 8090\npassword: тайна",
+        "[https]\npassword = тайна",
+        "[https]\nPassword = \"тайна\"",
+        "[dlna]\nname = a\nпароль = тайна",
+        "[telegram]\npasword = тайна",
+        "[vars]\npassword = тайна",
+        "[access]\nuser = я\npassword = тайна",
+        "[server]\npassword = тайна\n[password]\nuser = я",
+        "[server]\npassword = тайна\n[password]\npassword =",
+    ] {
+        let p = page(text);
+        let (now, all) = (p.c.now(), p.c.problems().join("\n"));
+        let line = text.lines().position(|l| l.contains("тайна")).unwrap() + 1;
+        assert!(now.module("password") && now.module_set("password").get("password").is_none_or(String::is_empty), "{text}: {all}");
+        assert!(all.contains(&format!("строка {line}: похоже на пароль сервера")) && !all.contains("тайна"), "{text}: {all}");
+        // Копия `.last` берётся вместе с ошибкой: файл опустел, а сервер по-прежнему закрыт.
+        p.c.keep_last();
+        fs::write(p.dir.join(NAME), "").unwrap();
+        let (again, notes) = Config::open(&p.dir, &[]).unwrap();
+        assert!(again.now().module("password") && notes.join("").contains("похоже на пароль сервера"), "{text}: {notes:?}");
+        // Строку перенесли — раздел [password] действует, и в списке отмены пароля не видно.
+        fs::write(p.dir.join(NAME), "[password]\npassword = п\n").unwrap();
+        assert!(!format!("{:?}", p.c.undo_lines()).contains("тайна"), "{text}");
+    }
+    for text in [
+        "[server]\npassword = тайна\n[modules]\npassword = no",
+        "[server]\npassword = no",
+        "[server]\npassword =",
+        "[server]\n#password = тайна",
+    ] {
+        assert!(!page(text).c.now().module("password"), "{text}");
+    }
+    let good = page("[server]\npassword = тайна\n[password]\npassword = п");
+    assert_eq!(good.c.now().module_set("password")["password"], "п");
+    assert!(!good.c.problems().join("").contains("похоже на пароль сервера"));
 }
 
 /// Пароль, написанный с ошибкой, не попадает ни в журнал, ни на страницу.
@@ -1037,7 +1302,7 @@ fn reset_unlocks() {
         let dir = folder();
         fs::write(dir.join(NAME), text).unwrap();
         assert!(Config::open_with(&dir, &[], None).unwrap().0.now().module("password"));
-        reset_files(&dir).unwrap();
+        reset_files(&dir, EXAMPLE).unwrap();
         assert!(!Config::open_with(&dir, &[], None).unwrap().0.now().module("password"), "{:?}", fs::read_to_string(dir.join(NAME)));
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -8,6 +8,9 @@
 #   ./build.sh ffprobe    ffprobe для этого образа -> out/ffprobe/; docker собирает его сам, если нужно
 #   ./build.sh ffmpeg     то же для ffmpeg -> out/ffmpeg/
 #   ./build.sh licenses   лицензии чужих библиотек -> out/licenses/; docker делает это сам
+#   ./build.sh apk        приложение Boost Mini для Android и телевизоров -> out/torrserver-boost-mini-android.apk
+#   ./build.sh apk-full   то же с полной версией -> out/torrserver-boost-android.apk
+#   ./build.sh apk-key    ключ подписи для них, один раз; лежит вне копии кода, потеряете — обновлять приложение не выйдет
 #   ./build.sh linux-amd64|linux-arm64|linux-armv7|windows-amd64|android-arm64
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")"
@@ -61,6 +64,26 @@ if [ "${1:-}" != --inside ]; then
   }
   case ${1:-} in
     ffprobe|ffmpeg) tool "$1"; exit ;;
+    apk|apk-full|apk-key)
+      # Ключ один на все копии кода. Подпись другим ключом Android не примет как обновление.
+      keys=$(realpath -m "${APK_KEYS:-$HOME/.config/torrserver-boost-apk}")
+      # По номеру, а не по имени: рядом может собирать другая ветка.
+      apk=$(docker build -q --build-arg BASE=$IMAGE docker/android)
+      sign() { docker run --rm --init --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src -v "$keys":/key"$1" "$apk" "${@:2}"; }
+      if [ "$1" = apk-key ]; then
+        [ ! -e "$keys/apk.p12" ] && [ ! -e "$keys/password" ] || { echo "ключ уже есть: $keys" >&2; exit 1; }
+        (umask 077; mkdir -p "$keys"; head -c 24 /dev/urandom | base64 | tr -d '/+=\n' > "$keys/password")
+        sign "" keytool -genkeypair -keystore /key/apk.p12 -storetype PKCS12 -storepass:file /key/password -alias apk -keyalg RSA -keysize 4096 -validity 18250 -dname "CN=TorrServer Boost"
+        chmod 600 "$keys/apk.p12"
+        echo "ключ и пароль к нему: $keys. Сделайте копию обоих файлов"; exit
+      fi
+      [ -f "$keys/apk.p12" ] || { echo "нет ключа подписи: ./build.sh apk-key" >&2; exit 1; }
+      kind=mini pre=mini-; [ "$1" = apk ] || { kind=full; pre=; }
+      IMAGE=$apk inside ${pre}android-armv7 ${pre}android-arm64
+      IMAGE=$apk inside licenses android-armv7 android-arm64; cp ../LICENSE out/licenses/
+      repo=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml)
+      echo "TorrServer Boost $num, commit $commit. Source code: ${repo:-not published yet}" > out/licenses/SOURCE.txt
+      sign ":ro" /src/android/build.sh $kind "$num" "${repo:-not published yet}"; exit ;;
     docker|mini) ;;
     *) inside "${@:-all}"; exit ;;
   esac
@@ -94,6 +117,7 @@ target() {
     linux-armv7) echo armv7-unknown-linux-musleabihf ;;
     windows-amd64) echo x86_64-pc-windows-gnu ;;
     android-arm64) echo aarch64-linux-android ;;
+    android-armv7) echo armv7-linux-androideabi ;; # есть только в образе docker/android
     *) echo "не знаю системы $1, есть: $NAMES" >&2; return 1 ;;
   esac
 }
@@ -102,11 +126,17 @@ BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 export ANDROID_NDK=$NDK ANDROID_NDK_ROOT=$NDK
 export CC_aarch64_linux_android=$BIN/aarch64-linux-android24-clang AR_aarch64_linux_android=$BIN/llvm-ar
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$BIN/aarch64-linux-android24-clang
+# Android с большими страницами памяти программу с обычным выравниванием не запустит.
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+export CC_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang AR_armv7_linux_androideabi=$BIN/llvm-ar
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER=$BIN/armv7a-linux-androideabi24-clang
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine
 
+# Под Android случайные числа для шифрования берём только у системы. Иначе aws-lc добавляет дрожание часов процессора, а если
+# часы показались ей слишком ровными, роняет весь сервер при первом запросе по https: так было в эмуляторе.
 # Код на C под Linux собирает Zig: у всех Linux одинаково и без зависимости от версии системы.
-cargo_for() { local t=$1 c=$2; shift 2; case $t in *linux-musl*) cargo zigbuild --target "$t" "$@" ;; *) cargo "$c" --target "$t" "$@" ;; esac; }
+cargo_for() { local t=$1 c=$2; shift 2; case $t in *linux-musl*) cargo zigbuild --target "$t" "$@" ;; *android*) AWS_LC_SYS_NO_JITTER_ENTROPY=1 cargo "$c" --target "$t" "$@" ;; *) cargo "$c" --target "$t" "$@" ;; esac; }
 
 build() {
   local t ext="" set=""; [[ $1 != mini-* ]] || set="--no-default-features --features mini"
@@ -146,6 +176,6 @@ case ${1:-all} in
   all) check; tests; for n in $NAMES; do build "$n"; done ;;
   check) check ;;
   test) tests ;;
-  licenses) python3 docker/licenses.py $(for n in $NAMES; do target "$n"; done) ;;
+  licenses) shift; python3 docker/licenses.py $(for n in ${*:-$NAMES}; do target "$n"; done) ;;
   *) for n in "$@"; do build "$n"; done ;;
 esac

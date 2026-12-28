@@ -109,12 +109,19 @@ impl Info {
         let web = Web::start(self.core.clone(), key, len).map_err(|e| format!("no local port: {e}"))?;
         // Адрес — последним и целиком наш: ни ключом, ни файлом ffprobe его не сочтёт.
         ffprobe.args(["-loglevel", "fatal", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters"]);
-        ffprobe.args(["-protocol_whitelist", "http,tcp", &web.url()]);
+        ffprobe.args(["-protocol_whitelist", "http,tcp", "-format_whitelist", FORMATS, &web.url()]);
         ts_feed::limit(&mut ffprobe);
         web.fence(&mut ffprobe);
         ts_feed::run(ffprobe, ANSWER_MAX, go)
     }
 }
+
+/// Что ffprobe можно разбирать: видео, звук, субтитры, картинки. Списков, которые ведут к другим адресам (HLS, DASH,
+/// concat), и редких форматов здесь нет: файл раздачи пишет кто угодно.
+const FORMATS: &str = "matroska,avi,mov,mpegts,mpeg,mpegvideo,m4v,h264,hevc,vvc,av1,obu,ivf,vc1,flv,asf,rm,ogg,nut,nuv,mxf,gxf,wtv,dv,swf,\
+mp3,aac,ac3,ac4,eac3,dts,dtshd,truehd,mlp,flac,wav,w64,aiff,au,caf,ape,wv,tta,tak,dsf,iff,mpc,mpc8,amr,oma,voc,\
+srt,ass,webvtt,sup,microdvd,subviewer,subviewer1,sami,mpl2,stl,lrc,\
+jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,tiff_pipe,gif,apng";
 
 #[cfg(test)]
 mod tests;

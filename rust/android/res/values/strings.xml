@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="start">Start</string>
+    <string name="stop">Stop</string>
+    <string name="on">The server is running</string>
+    <string name="off">The server is stopped</string>
+    <string name="starting">Starting…</string>
+    <string name="stopping">Stopping…</string>
+    <string name="failed">The server did not start, trying again</string>
+    <string name="hint_on">Open this address on a phone or computer in the same network, or enter it in your player. The server starts by itself when the device is turned on.</string>
+    <string name="hint_off">It will not start by itself until you press Start.</string>
+    <string name="hint_later">Something else asked it to stop. It will start by itself when the device is turned on.</string>
+    <string name="no_network">No network</string>
+    <string name="channel">Server</string>
+    <string name="notification">The server is running</string>
+    <string name="about">Free software, GNU GPL 3.0. Source code: %s</string>
+    <string name="port">Port</string>
+    <string name="save">Change</string>
+    <string name="port_hint">Change it if another program uses this port. Then enter the new address in your player.</string>
+    <string name="port_range">Enter a number from %1$d to %2$d.</string>
+    <string name="port_wait">The server is starting or stopping. Try again in a few seconds.</string>
+    <string name="port_same">This port is already chosen.</string>
+    <string name="port_saved">Port %1$d is free and saved. The server will use it when you start it.</string>
+    <string name="port_restart">Port %1$d is free and saved, the server is restarting. Enter the new address in your player.</string>
+    <string name="port_not_saved">The port was not saved: the settings file could not be written.</string>
+    <string name="busy">Port %1$d is used by another program. Enter a different one.</string>
+    <string name="busy_try">Port %1$d is used by another program. Enter a different one, for example %2$d: it is free.</string>
+</resources>

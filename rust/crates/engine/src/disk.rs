@@ -2,7 +2,8 @@
 //! данные ещё в памяти.
 //!
 //! Файл на кусок: `<номер>.<попытка>.part`, пока он качается, и `<номер>.ok`, когда сумма сошлась.
-//! Поэтому после перезапуска видно, чему можно верить. Уже отданный файл никогда не меняется:
+//! Поэтому после перезапуска видно, чему можно верить. Исключение — сбой питания: имя и размер на диске остались, а
+//! данные могли не дойти. Поэтому кусок, записанный до последнего включения системы, один раз сверяем с суммой. Уже отданный файл никогда не меняется:
 //! неудачный кусок удаляется и качается в новый файл.
 //!
 //! Без папки кэш в памяти: тот же поток раскладывает блоки по кускам и считает суммы.
@@ -16,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*, fence};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*, fence};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 pub type Buf = Box<[u8; BLOCK]>;
@@ -140,6 +141,15 @@ fn join(parts: &[Arc<[u8]>]) -> Arc<[u8]> {
     all
 }
 
+/// Верить ли готовому куску; `SPOILED` ждёт, пока его забудут и скачают заново.
+const SURE: u8 = 0;
+const UNSURE: u8 = 1;
+const SPOILED: u8 = 2;
+/// Один раз не прочёлся: не прочтётся и во второй — испорчен.
+const SHAKY: u8 = 3;
+/// На столько вперёд от плеера сомнительные куски сверяем заранее: иначе он вставал бы на каждом испорченном.
+const EARLY: u64 = 64 << 20;
+
 /// Общее для сети, диска и читателей одной раздачи с известным описанием.
 pub struct Shared {
     /// Папка кэша; `None` — кэш в памяти.
@@ -153,6 +163,8 @@ pub struct Shared {
     pub total: u64,
     pub piece_len: u64,
     done: Vec<AtomicBool>,
+    /// Готовый кусок с прошлого включения системы: `UNSURE`, пока не сверен с суммой.
+    doubt: Vec<AtomicU8>,
     /// Какие блоки уже лежат на диске: их можно читать, не дожидаясь суммы.
     have: Vec<AtomicU64>,
     words: usize,
@@ -188,6 +200,7 @@ impl Shared {
             total: s.total,
             piece_len: s.piece_len,
             done: (0..n).map(|_| AtomicBool::new(false)).collect(),
+            doubt: (0..n).map(|_| AtomicU8::new(SURE)).collect(),
             have: (0..n * words).map(|_| AtomicU64::new(0)).collect(),
             words,
             tries: (0..n).map(|_| AtomicU32::new(0)).collect(),
@@ -316,6 +329,9 @@ impl Shared {
             let at = at + out.len() as u64;
             let (p, off) = ((at / self.piece_len) as usize, at % self.piece_len);
             let n = (self.size(p) - off).min((len - out.len()) as u64) as usize;
+            if !self.sound(p)? {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             out.extend(self.read(|| self.ok(p), p, off as usize, n)?);
         }
         Ok(out)
@@ -323,8 +339,74 @@ impl Shared {
 
     /// Файл куска; пока он открыт, вытеснение ему не мешает.
     pub fn open(&self, p: usize) -> io::Result<File> {
+        if !self.sound(p)? {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         // Между двумя попытками кусок могли переименовать в готовый.
         File::open(self.ok(p)).or_else(|_| File::open(self.part(p))).or_else(|_| File::open(self.ok(p)))
+    }
+
+    /// Верен ли готовый кусок. Записанный до включения системы читаем и сверяем с суммой, один раз. Испорченный
+    /// сетевой поток забудет и скачает заново. Не прочёлся из-за сбоя, например кончились открытые файлы, — это
+    /// ещё не порча: ошибка, а кусок остаётся до второй такой попытки.
+    fn sound(&self, p: usize) -> io::Result<bool> {
+        let d = &self.doubt[p];
+        let was = d.load(Acquire);
+        if was == UNSURE || was == SHAKY {
+            let now = match self.matches(p) {
+                Ok(true) => SURE,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e), // раздачу закрывают
+                Err(e) if was == UNSURE && !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof) => {
+                    let _ = d.compare_exchange(UNSURE, SHAKY, AcqRel, Acquire);
+                    return Err(e);
+                }
+                _ => SPOILED,
+            };
+            // Пока читали, кусок могли вытеснить или сверить рядом: тогда наш ответ уже не нужен.
+            if d.compare_exchange(was, now, AcqRel, Acquire).is_ok() && now == SPOILED {
+                ts_sys::debug!("кусок {p} в кэше испорчен, качаю заново");
+                lock(&self.lost).push(p);
+            }
+        }
+        Ok(d.load(Acquire) == SURE)
+    }
+
+    /// Остались ли куски, которым пока не верим.
+    fn doubts(&self) -> bool {
+        self.doubt.iter().any(|d| d.load(Relaxed) == UNSURE)
+    }
+
+    /// Сверяет один сомнительный кусок впереди плеера. `false` — таких нет.
+    fn check_ahead(&self) -> bool {
+        if self.closed.load(Acquire) {
+            return false; // сеть ждёт, пока поток диска закончит
+        }
+        let at: Vec<u64> = lock(&self.places).iter().map(|x| x.at.load(Relaxed)).collect();
+        let near = at.iter().flat_map(|a| a / self.piece_len..=(a + EARLY) / self.piece_len);
+        let next = near.map(|p| p as usize).find(|p| self.doubt.get(*p).is_some_and(|d| d.load(Acquire) == UNSURE));
+        // Не прочёлся — больше его здесь не трогаем: дойдёт плеер, попробует сам.
+        next.is_some_and(|p| self.sound(p).is_ok())
+    }
+
+    fn matches(&self, p: usize) -> io::Result<bool> {
+        let (path, size) = (self.ok(p), self.size(p));
+        let f = File::options().read(true).write(true).open(&path).or_else(|_| File::open(&path))?;
+        let (mut ctx, mut at) = (digest::Context::new(&digest::SHA1_FOR_LEGACY_USE_ONLY), 0);
+        let mut part = vec![0; size.min(1 << 20) as usize];
+        while at < size {
+            if self.closed.load(Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let n = (size - at).min(part.len() as u64) as usize;
+            read_exact(&f, &mut part[..n], at)?;
+            ctx.update(&part[..n]);
+            at += n as u64;
+        }
+        let ok = ctx.finish().as_ref() == &self.hashes[p * 20..p * 20 + 20];
+        if ok {
+            let _ = f.set_modified(std::time::SystemTime::now()); // при следующем открытии сверять уже не нужно
+        }
+        Ok(ok)
     }
 
     /// Забыть кусок: файл удаляется, следующая попытка пойдёт в новый.
@@ -341,6 +423,7 @@ impl Shared {
         }
         let _ = std::fs::remove_file(part);
         let _ = std::fs::remove_file(ok);
+        self.doubt[p].store(SURE, Release); // последним: иначе читатель успел бы открыть испорченный файл
     }
 
     /// Ждать, пока что-нибудь изменится, но не дольше `d`. `ready` проверяется под замком.
@@ -369,13 +452,15 @@ impl Shared {
 
     /// Готовые куски от прошлого запуска; всё остальное в папке — мусор и удаляется.
     pub fn restore(&self) -> Vec<usize> {
-        let mut out = vec![];
+        // Часы без батарейки после включения идут с 1970 года или отстают: тогда не верим всему, что новее них.
+        let (mut out, boot, now) = (vec![], ts_sys::booted(), unix() + 2);
         for e in self.dir.iter().flat_map(std::fs::read_dir).flatten().flatten() {
             let name = e.file_name();
             let p = name.to_str().and_then(|n| n.strip_suffix(".ok")).and_then(|n| n.parse::<usize>().ok()).filter(|p| *p < self.count());
             let Ok(m) = e.metadata() else { continue };
             match p {
                 Some(p) if m.len() == self.size(p) => {
+                    self.doubt[p].store(if boot == 0 || age(&m) < boot || age(&m) > now { UNSURE } else { SURE }, Release);
                     self.done[p].store(true, Release);
                     self.used[p].store(age(&m), Relaxed);
                     out.push(p);
@@ -619,7 +704,18 @@ struct Disk<'a> {
 /// Поток диска: живёт, пока сеть держит другой конец очереди.
 pub fn run(sh: Arc<Shared>, rx: Receiver<Job>, tx: Sender<Out>) {
     let mut d = Disk { sh: &sh, tx, parts: HashMap::new(), broken: HashSet::new(), failed: HashSet::new(), free: vec![] };
-    for job in rx {
+    loop {
+        // Пока в кэше есть сомнительные куски, свободное время уходит на те, что впереди плеера.
+        let job = match rx.try_recv() {
+            Err(TryRecvError::Empty) if sh.check_ahead() => continue,
+            Err(TryRecvError::Empty) if sh.doubts() => match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Err(RecvTimeoutError::Timeout) => continue,
+                r => r.ok(),
+            },
+            Err(TryRecvError::Empty) => rx.recv().ok(),
+            r => r.ok(),
+        };
+        let Some(job) = job else { return };
         match job {
             Job::Blocks(v) => {
                 for b in v {
@@ -639,7 +735,11 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Job>, tx: Sender<Out>) {
             Job::Read(a) => {
                 let p = a.piece as usize;
                 // Пока просьба ждала, кусок могли вытеснить и начать качать заново: непроверенное чужому не отдаём.
-                let data = if sh.is_done(p) { sh.read(|| sh.ok(p), p, a.begin as usize, a.len as usize) } else { Ok(vec![]) };
+                let data = if sh.is_done(p) && sh.sound(p).unwrap_or(false) {
+                    sh.read(|| sh.ok(p), p, a.begin as usize, a.len as usize)
+                } else {
+                    Ok(vec![])
+                };
                 let _ = d.tx.send(Out::Read(a, data.unwrap_or_default()));
                 continue;
             }
@@ -739,6 +839,55 @@ impl Disk<'_> {
 mod tests {
     use super::*;
     use crate::torrent::Layout;
+
+    /// Питание пропало: имя и размер куска на диске есть, а данных нет. Верный с того же времени остаётся.
+    #[test]
+    fn pieces_from_before_the_boot_are_checked() {
+        let dir = std::env::temp_dir().join(format!("ts-doubt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = vec![7u8; BLOCK];
+        let sum = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, &good);
+        let layout =
+            || Layout { hashes: sum.as_ref().repeat(4), piece_len: BLOCK as u64, total: 4 * BLOCK as u64, ..Layout::empty(String::new()) };
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(9999);
+        for (p, data, time) in
+            [(0, &vec![0; BLOCK], Some(old)), (1, &good, Some(old)), (2, &vec![0; BLOCK], None), (3, &vec![0; BLOCK], Some(ahead))]
+        {
+            let path = dir.join(format!("{p}.ok"));
+            std::fs::write(&path, data).unwrap();
+            if let Some(t) = time {
+                File::options().write(true).open(&path).unwrap().set_modified(t).unwrap();
+            }
+        }
+        let sh = Shared::new(Some(dir.clone()), layout(), vec![].into());
+        assert_eq!(sh.restore().len(), 4);
+        assert_eq!(sh.open(0).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(sh.open(0).is_err() && sh.head(0, 10).is_err());
+        assert!(sh.open(1).is_ok() && sh.open(2).is_ok(), "записанное после включения не перечитываем");
+        assert_eq!(*lock(&sh.lost), [0], "просим скачать заново один раз");
+        sh.forget(0);
+        assert!(!sh.is_done(0) && sh.sound(0).unwrap());
+        let again = Shared::new(Some(dir.clone()), layout(), vec![].into());
+        again.restore();
+        assert_eq!(again.doubt[1].load(Acquire), SURE, "второй раз не сверяем");
+        // Впереди плеера испорченное находится до того, как он дойдёт; часы при записи убежали вперёд.
+        assert!(!again.check_ahead() && again.doubts(), "никто не смотрит");
+        lock(&again.places).push(Arc::new(crate::api::place(0, 4 * BLOCK as u64, false, false)));
+        assert!(again.check_ahead() && !again.check_ahead() && !again.doubts());
+        assert_eq!(*lock(&again.lost), [3]);
+        // Не читается совсем (здесь вместо файла папка): второй раз считаем испорченным, а не стоим на нём.
+        std::fs::remove_file(dir.join("1.ok")).unwrap();
+        std::fs::create_dir(dir.join("1.ok")).unwrap();
+        again.doubt[1].store(UNSURE, Release);
+        assert!(again.sound(1).is_err() && !again.doubts() && !again.sound(1).unwrap());
+        assert_eq!(*lock(&again.lost), [3, 1]);
+        // Раздачу закрывают: сверка бросает кусок на полпути и не судит о нём.
+        again.doubt[2].store(UNSURE, Release);
+        again.close();
+        assert!(!again.check_ahead() && again.sound(2).is_err() && again.doubt[2].load(Acquire) == UNSURE);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Кусок вытеснили и качают заново, а просьба пира о нём ещё в очереди: непроверенное чужому не отдаём.
     #[test]

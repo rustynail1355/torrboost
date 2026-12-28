@@ -20,7 +20,7 @@ header b,.tab,.bk,.st span{white-space:nowrap;flex:none}header b{font-size:18px;
 .tab{border:0;padding:0 4px;border-radius:0}.tab[aria-current]{box-shadow:inset 0 -3px var(--acc);font-weight:600}
 .bk{display:none;border:0;padding:0 14px 0 0;font-weight:600;color:var(--acc)}
 .cols{display:grid;grid-template-columns:minmax(0,38fr) minmax(0,62fr);grid-gap:32px;align-items:start}
-.l{position:sticky;top:72px;max-height:calc(100vh - 84px);overflow:auto;padding:2px}
+.l{position:sticky;top:72px;max-height:calc(100vh - 84px);overflow:auto;padding:2px 8px 2px 2px}
 .row{display:flex;align-items:center;flex-wrap:wrap;margin:0 -8px 0 0}.row>*{margin:0 8px 8px 0}.row>.g{flex:1 1 200px}
 #src,#fsort{width:auto;max-width:100%}.flt>select.g{flex:1 1 130px}.z+.row{margin-top:8px}
 .q{border:0;color:var(--dim);width:44px;padding:0;flex:none}.q span{display:inline-block;width:22px;line-height:20px;border:1px solid;border-radius:50%;font-size:14px}
@@ -57,7 +57,7 @@ pre{margin:8px 8px 8px 0;padding:8px;background:var(--soft);overflow:auto;white-
 #player .row{padding:8px 0 0 12px;margin:0}#player .n{flex:1 1 160px}#player button,#player a,#player select{border-color:#777;color:#fff}#player p{padding:0 12px 10px}
 #player #psel{padding:0}#player label{display:flex;align-items:center;max-width:100%}#player select{background:#000;margin-left:8px;width:auto;max-width:260px}
 @media(max-width:760px){
-.cols{display:block}.sel .l,.w:not(.sel) .c{display:none}.l{position:static;max-height:none;overflow:visible}
+.cols{display:block}.sel .l,.w:not(.sel) .c{display:none}.l{position:static;max-height:none;overflow:visible;padding:2px}
 .sel .bk{display:block}.sel header b,.sel .tab{display:none}
 .f .n{flex:1 0 calc(100% - 50px)}.f .a{flex:1 0 100%}.f .a>*{padding:0 13px 0 0}
 }

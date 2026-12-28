@@ -4,7 +4,7 @@ use crate::disk::lock;
 use crate::find::{self, ANSWER, Me, Miss, Reply, Trust, packed};
 use crate::rules::SEC;
 use crate::torrent::{get, list, text};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr as Addr};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -22,6 +22,10 @@ const LOST: u64 = 300 * SEC;
 const PATIENCE: [u64; 2] = [4 * SEC, 8 * SEC];
 const ROUND: u64 = SEC / 5;
 const ROUNDS: u32 = 60;
+/// Узел DHT промолчал столько кругов — уже не ответит.
+const LATE: u32 = 5;
+/// Стольким ближайшим узлам объявляем себя.
+const TOLD: usize = 8;
 const ROUTERS: [&str; 4] =
     ["router.bittorrent.com:6881", "dht.transmissionbt.com:6881", "router.utorrent.com:6881", "dht.libtorrent.org:25401"];
 
@@ -395,7 +399,12 @@ impl Search {
                         Some(match url.strip_prefix("udp://") {
                             Some(host) => {
                                 let a = host.split('/').next().and_then(|h| me.net.find(h, v6));
-                                News::Host(i, a.filter(|a| !me.road.blocked.has(a.ip()) && (trust != Trust::List || trust.fits(a, ""))))
+                                News::Host(
+                                    i,
+                                    a.filter(|a| {
+                                        !me.road.blocked.has(a.ip()) && (trust != Trust::List || trust.fits(a, "", &me.road.public))
+                                    }),
+                                )
                             }
                             None => News::Peers(i, find::http(&url, me, v6, trust, first)),
                         })
@@ -479,10 +488,10 @@ struct Walk {
 struct Round {
     no: [u8; 4], // номер запросов этого поиска
     nodes: Vec<Node>,
-    asked: HashSet<Addr>,
-    first: Vec<Addr>,     // входные узлы
-    doors: HashSet<Addr>, // пиры от трекера, которых спросили как узлы
-    saved: Vec<Addr>,     // узлы прежних раздач
+    asked: HashMap<Addr, u32>, // кого и на каком круге спросили
+    first: Vec<Addr>,          // входные узлы
+    doors: HashSet<Addr>,      // пиры от трекера, которых спросили как узлы
+    saved: Vec<Addr>,          // узлы прежних раздач
     begun: u64,
     found: HashSet<Addr>,
     tokens: Vec<(Node, Vec<u8>)>,
@@ -498,7 +507,7 @@ impl Round {
 }
 
 /// Хозяин адреса: в IPv6 одному дают сеть /64 целиком.
-fn owner(a: &Addr) -> IpAddr {
+pub fn owner(a: &Addr) -> IpAddr {
     match a.ip() {
         IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) >> 64 << 64).into()),
         ip => ip,
@@ -575,17 +584,34 @@ impl Walk {
         r.nodes.truncate(200);
         // Узлы прежних раздач могли уйти: пока ответивших мало, идём по списку дальше ближайших.
         let wide = if !r.saved.is_empty() && r.tokens.len() < 8 { 200 } else { 32 };
-        let next: Vec<Addr> = r.nodes.iter().take(wide).map(|n| n.1).filter(|a| !r.asked.contains(a)).take(16).collect();
+        let live: HashSet<Addr> = r.tokens.iter().map(|t| t.0.1).collect();
+        let (mut next, mut room, mut good) = (vec![], wide, 0);
+        for a in r.nodes.iter().map(|n| n.1) {
+            if room == 0 || next.len() == 16 {
+                break;
+            }
+            let asked = r.asked.get(&a);
+            good += live.contains(&a) as usize;
+            // Промолчавший места среди ближайших не занимает, пока не ответили те, кому объявим себя: иначе двух адресов
+            // с выдуманными узлами рядом с раздачей хватило бы, чтобы до настоящих не дойти.
+            if good < TOLD && !live.contains(&a) && asked.is_some_and(|n| r.n + 1 - n >= LATE) {
+                continue;
+            }
+            room -= 1;
+            if asked.is_none() {
+                next.push(a);
+            }
+        }
         r.idle = if next.is_empty() { r.idle + 1 } else { 0 };
         r.n += 1;
         // Ближе уже никого, и последним спрошенным дали секунду на ответ.
         // Не ответил ещё никто из сохранённых — ждём дольше: ответ входного узла или пира может быть в пути.
-        let calm = if !r.saved.is_empty() && r.tokens.is_empty() { 15 } else { 5 };
+        let calm = if !r.saved.is_empty() && r.tokens.is_empty() { 15 } else { LATE };
         if r.n > ROUNDS || r.idle >= calm && !r.asked.is_empty() {
             self.finish(me, mail, now);
             return false;
         }
-        r.asked.extend(&next);
+        r.asked.extend(next.iter().map(|a| (*a, r.n)));
         let q = Walk::question(&id, &me.ih, &r.no);
         next.iter().for_each(|a| mail.put(*a, &q));
         // Свой срок, а не «начался новый поиск»: поиск начинают и узлы пиров, и если те молчат, входные всё равно нужны.
@@ -603,11 +629,11 @@ impl Walk {
         let mut shelf = lock(&me.nodes);
         r.tokens.iter().for_each(|t| shelf.good(t.0));
         // Не ответил никто — значит, сети нет, узлы не виноваты.
-        let silent = |a: &&Addr| !r.tokens.is_empty() && r.asked.contains(a) && !r.heard.contains(&owner(a));
+        let silent = |a: &&Addr| !r.tokens.is_empty() && r.asked.contains_key(a) && !r.heard.contains(&owner(a));
         r.saved.iter().filter(silent).for_each(|a| shelf.bad(a));
         drop(shelf);
         r.tokens.sort_by_cached_key(|t| far(&t.0.0, &me.ih));
-        for (n, t) in r.tokens.iter().take(8) {
+        for (n, t) in r.tokens.iter().take(TOLD) {
             let mut m = [&b"d1:ad2:id20:"[..], &self.id, b"9:info_hash20:", &me.ih].concat();
             m.extend_from_slice(format!("4:porti{}e5:token{}:", me.port, t.len()).as_bytes());
             m.extend_from_slice(t);
@@ -643,7 +669,8 @@ impl Walk {
     fn input(&mut self, from: Addr, p: &[u8], me: &Me, out: &mut Vec<Addr>) -> bool {
         let Some(r) = self.now.as_mut().filter(|_| from.is_ipv6() == self.v6) else { return false };
         // Верим только тем, кого спросили, и только ответу на свой вопрос.
-        if !(r.asked.contains(&from) || r.first.contains(&from) || r.doors.contains(&from)) || get(p, "t").and_then(text) != Some(&r.no[..])
+        if !(r.asked.contains_key(&from) || r.first.contains(&from) || r.doors.contains(&from))
+            || get(p, "t").and_then(text) != Some(&r.no[..])
         {
             return false;
         }
@@ -816,6 +843,23 @@ mod tests {
         assert_eq!(r.nodes.len(), 8 + 2 * 16, "из одного ответа — не больше 16 узлов");
         let six = |a: &str| owner(&a.parse().unwrap());
         assert!(six("[2001:db8:0:1::1]:1") == six("[2001:db8:0:1:2::2]:2") && six("[2001:db8:0:1::1]:1") != six("[2001:db8:0:2::1]:1"));
+    }
+
+    /// Рядом с раздачей — выдуманные узлы двух адресов. До настоящего, который дальше, всё равно доходим.
+    #[test]
+    fn silent_nodes_nearby_do_not_hide_the_rest() {
+        let mut s = search(true);
+        let ih = s.me.ih;
+        let fake = (0..32u16).map(|i| (ih, Addr::new([9, 0, 0, (i % 2) as u8 + 1].into(), 1000 + i)));
+        let real: Addr = "9.0.0.9:9".parse().unwrap();
+        s.walks[0].known = fake.chain([(ih.map(|b| !b), real)]).collect();
+        let mut now = 100 * SEC;
+        let mut asked = vec![];
+        for _ in 0..8 {
+            asked.extend(letters(&mut s, now).into_iter().map(|x| x.0));
+            now += ROUND;
+        }
+        assert!(asked.len() == 33 && asked[32] == real, "{asked:?}");
     }
 
     /// Все потоки HTTP заняты молчащими трекерами, а трекер UDP и DHT это не задерживает.

@@ -666,6 +666,30 @@ fn liars_that_change_the_size_do_not_hold_a_magnet() {
     assert!(e.wait_info(f.0.hash, Duration::from_secs(20)).is_some());
 }
 
+/// Четверо назвали большой размер и присылают по 16 КБ в секунду: место для настоящего освобождается быстро.
+#[test]
+fn slow_liars_do_not_hold_a_magnet() {
+    let (a, b) = (Dir::new("slow-a"), Dir::new("slow-b"));
+    let f = film(48);
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0);
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(Source { info: vec![], ..f.0.clone() }).unwrap();
+    for i in 0..4 {
+        let size = 4_000_000 + i;
+        let mut c = named(&set, f.0.hash, 0, 70_000 + i, &format!("d1:md11:ut_metadatai2ee13:metadata_sizei{size}ee"));
+        std::thread::spawn(move || {
+            for k in 0..60 {
+                std::thread::sleep(Duration::from_secs(1));
+                say(&mut c, 20, &[format!("\x02d8:msg_typei1e5:piecei{k}e10:total_sizei{size}ee").as_bytes(), &[7; 16384]].concat());
+            }
+        });
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    e.add(magnet(&f.0, addr)).unwrap();
+    assert!(e.wait_info(f.0.hash, Duration::from_secs(25)).is_some());
+}
+
 /// Описание с верным хешем, но с куском не по правилам: раздача закрывается сразу, а не ждёт вечно.
 #[test]
 fn a_magnet_we_cannot_play_ends_at_once() {

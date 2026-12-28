@@ -152,7 +152,7 @@ pub fn random(b: &mut [u8]) {
     assert_eq!(r, 0, "система не дала случайных чисел");
 }
 
-/// Папка настроек в Windows лежит у пользователя, и права файла берутся от неё.
+/// Права такого файла берутся от папки. Файл с паролями закрывает `only_owner`.
 pub fn create_private(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)
 }
@@ -163,8 +163,66 @@ pub fn append_private(path: &Path) -> io::Result<File> {
 
 pub fn same_owner(_: &Path, _: &Metadata) {}
 
-pub fn only_owner(_: &Path) -> io::Result<()> {
+/// Не вышло — не отказ: на флешке с FAT прав нет вовсе, а пароль записать надо.
+pub fn only_owner(path: &Path) -> io::Result<()> {
+    if let Err(e) = close_to_others(path) {
+        crate::log!("файл {} могут прочитать другие пользователи этого компьютера: права не изменились ({e})", path.display());
+    }
     Ok(())
+}
+
+/// Файл видят тот, от чьего имени работает сервер, система и администраторы; права папки на него не переходят.
+fn close_to_others(path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW};
+    let rights = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})", user()?);
+    let rights: Vec<u16> = rights.encode_utf16().chain([0]).collect();
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut sd = std::ptr::null_mut();
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(rights.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ok = SetFileSecurityW(name.as_ptr(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, sd) != 0;
+        let r = if ok { Ok(()) } else { Err(io::Error::last_os_error()) };
+        LocalFree(sd);
+        r
+    }
+}
+
+/// Номер (SID) пользователя, от чьего имени работает сервер.
+fn user() -> io::Result<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token: HANDLE = std::ptr::null_mut();
+    // Сам номер лежит в этой же памяти, следом за указателем на него. Числа по 8 байт — ради выравнивания.
+    let (mut b, mut len, mut text) = ([0u64; 32], 0, std::ptr::null_mut());
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let got = GetTokenInformation(token, TokenUser, b.as_mut_ptr().cast(), size_of_val(&b) as u32, &mut len) != 0
+            && ConvertSidToStringSidW((*b.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) != 0;
+        let e = io::Error::last_os_error();
+        CloseHandle(token);
+        if !got {
+            return Err(e);
+        }
+        let n = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+        LocalFree(text.cast());
+        Ok(s)
+    }
+}
+
+/// Сколько работает система.
+pub fn uptime() -> Option<std::time::Duration> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    Some(std::time::Duration::from_millis(unsafe { GetTickCount64() }))
 }
 
 pub fn memory() -> Option<u64> {
@@ -202,6 +260,31 @@ pub fn calm(c: &std::process::Child) {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// Ни «все», ни «пользователи» в правах закрытого файла не остаются, а сам сервер его читает и меняет.
+    #[test]
+    fn secrets_are_closed_to_others() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1};
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, GetFileSecurityW};
+        let path = std::env::temp_dir().join(format!("ts-secret-{}", std::process::id()));
+        std::fs::write(&path, "a").unwrap();
+        close_to_others(&path).unwrap();
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let (mut b, mut len, mut text, mut n) = ([0u64; 512], 0, std::ptr::null_mut(), 0);
+        let rights = unsafe {
+            assert_ne!(GetFileSecurityW(name.as_ptr(), DACL_SECURITY_INFORMATION, b.as_mut_ptr().cast(), 4096, &mut len), 0);
+            let sd = b.as_mut_ptr().cast();
+            let ok =
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, &mut n);
+            assert_ne!(ok, 0);
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, n as usize))
+        };
+        assert!(rights.starts_with("D:") && ![";WD)", ";BU)", ";AU)"].iter().any(|w| rights.contains(w)), "{rights}");
+        std::fs::write(&path, "b").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn log_off() {

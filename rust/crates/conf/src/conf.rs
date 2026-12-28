@@ -58,6 +58,8 @@ pub struct Conf {
     pub cache_lost: bool,
     /// Строка раздела `[password]`, которая похожа на сам пароль, но не действует из-за ошибки.
     pass_typo: Option<usize>,
+    /// Пароль сервера, вписанный не в `[password]`: номер строки.
+    pass_astray: Option<usize>,
     vars: Vars,
 }
 
@@ -111,6 +113,19 @@ fn records_password(line: &str) -> bool {
     line.split_once(['=', ':']).is_some_and(has) || line.split_once(char::is_whitespace).is_some_and(has)
 }
 
+/// Строка чужого раздела, похожая на пароль сервера. Имя сверяем строже, чем в `[password]`: `proxy_password` и
+/// `passive` — не о нём.
+fn astray_password(line: &str) -> bool {
+    let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let own = |key: &str| {
+        let key = plain_name(key.rsplit('.').next().unwrap_or(key));
+        let like = |start: &str| key.starts_with(start) && ["wor", "wd", "wr"].iter().any(|w| key.contains(w));
+        ["pass", "pwd", "pswd"].contains(&key.as_str()) || like("pas") || key.starts_with(&plain_name("парол"))
+    };
+    let key = line.split_once(['=', ':']).or_else(|| line.split_once(char::is_whitespace)).map_or("", |(k, _)| k);
+    own(key.trim()) && records_password(line)
+}
+
 /// Значение строки модуля: в кавычках можно всё, даже пробел с решёткой.
 pub fn unquote(val: &str) -> &str {
     val.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(val)
@@ -127,6 +142,7 @@ impl Default for Conf {
             problems: vec![],
             cache_lost: false,
             pass_typo: None,
+            pass_astray: None,
             vars: Vars::new(),
         }
     }
@@ -187,6 +203,11 @@ impl Conf {
                     Some((name, rest)) => c.lost(n, rest.trim(), like_modules(name)),
                     None => !line.starts_with('[') && c.lost(n, line, section == "modules"),
                 };
+                // «[server] password = тайна» и «password: тайна]» в чужом разделе.
+                let rest = line.split_once(']').filter(|_| line.starts_with('[')).map_or(line, |(_, rest)| rest);
+                if (section != "password" || line.starts_with('[')) && astray_password(rest) {
+                    c.pass_astray.get_or_insert(n);
+                }
                 // «password: тайна]» — не заголовок.
                 if section == "password" && !line.starts_with('[') && records_password(line) {
                     c.pass_typo.get_or_insert(n);
@@ -198,6 +219,9 @@ impl Conf {
             }
             if !known {
                 password |= c.lost(n, line, switches);
+                if astray_password(line) {
+                    c.pass_astray.get_or_insert(n);
+                }
                 told = c.problems.len();
                 continue;
             }
@@ -219,7 +243,10 @@ impl Conf {
             let colon = key.contains(':');
             let block = section == "vars" || section == "speed" && is_rule(&key);
             let stray = section == "password" && !module_keys(&section).is_some_and(|m| m.keys.iter().any(|(k, _)| *k == key));
-            let hidden = stray || colon && !block;
+            // Пароль сервера в чужом разделе: значение не показываем и там.
+            let own = find(&name).is_some() || module_keys(&section).is_some_and(|m| m.keys.iter().any(|(k, _)| *k == key));
+            let astray = !own && !block && section != "modules" && astray_password(line);
+            let hidden = stray || colon && !block || astray;
             let shown = match (hidden, colon, section.as_str()) {
                 (true, ..) => String::new(),
                 (_, true, "vars") => "vars.…".into(),
@@ -237,6 +264,8 @@ impl Conf {
             c.lines.push((name.clone(), val.into()));
             if section == "vars" {
                 if let Err(e) = c.var(&key, val) {
+                    // Ошибка повторяет значение, а это может быть пароль, вписанный не туда.
+                    let e = if astray_password(line) { "значение не разобрать".into() } else { e };
                     c.problem(n, &shown, e, NO_VAR);
                 }
             } else if section == "modules" {
@@ -287,13 +316,21 @@ impl Conf {
             }
         }
         password |= c.shut(&section, guessed, &mut told, last);
-        // Явный отказ в [modules] главнее, а он может стоять и ниже.
+        // Явный отказ в [modules] главнее, а он может стоять и ниже. Записанный как надо пароль — тоже.
         let given = c.module_sets.get("password").and_then(|l| l.get("password")).is_some_and(|p| !p.is_empty());
         if let Some(n) = c.pass_typo
             && !given
             && !c.modules.contains_key("password")
         {
             c.problem(n, "", "похоже на сам пароль, но строка написана с ошибкой", "Считаем, что пароль включён");
+            password = true;
+        }
+        if let Some(n) = c.pass_astray
+            && !given
+            && !c.modules.contains_key("password")
+        {
+            let instead = "Считаем, что пароль включён, и никого не пускаем: перенесите строку в [password]";
+            c.problem(n, "", "похоже на пароль сервера, но строка не в разделе [password]", instead);
             password = true;
         }
         if password {
@@ -320,6 +357,13 @@ impl Conf {
             self.module_sets.entry(section.into()).or_default().entry("error".into()).or_insert(e.clone());
         }
         let skipped = new.is_some_and(|(_, skipped)| skipped);
+        if skipped && !["", "modules", "password"].contains(&section) && astray_password(last.1) {
+            // Повтор своей строки модуля, если такая появится, сюда не попадает: у неё есть хозяин.
+            let key = one_space(last.1.split_once('=').map_or("", |(k, _)| k)).to_lowercase();
+            if !module_keys(section).is_some_and(|m| m.keys.iter().any(|(k, _)| *k == key)) {
+                self.pass_astray.get_or_insert(last.0);
+            }
+        }
         if skipped && section == "password" && records_password(last.1) {
             self.pass_typo.get_or_insert(last.0);
         }

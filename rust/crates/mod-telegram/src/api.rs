@@ -46,6 +46,26 @@ pub struct Api {
     stop: Arc<AtomicBool>,
 }
 
+/// Полный путь Linux или Windows, на какой бы системе ни работали мы сами.
+fn full(path: &str) -> bool {
+    path.starts_with('/') || path.get(1..3) == Some(":\\")
+}
+
+/// Файл, который свой сервер Telegram оставил на диске: виден, если он работает здесь же или его папка подключена.
+fn local(path: &str, max: usize) -> Result<Vec<u8>, String> {
+    // `//сервер/папка` и `\\сервер\папка` в Windows увели бы в сеть.
+    let net = path.starts_with("//") || path.starts_with("\\\\") || path.starts_with("/\\");
+    let path = std::path::Path::new(path);
+    if net || !path.is_file() {
+        return Err(
+            "the Bot API server works with --local and keeps the file on its own disk; run it on this machine or without --local".into()
+        );
+    }
+    let mut b = vec![];
+    std::fs::File::open(path).and_then(|f| f.take(max as u64 + 1).read_to_end(&mut b)).map_err(|e| e.to_string())?;
+    if b.len() > max { Err("the file is too long".into()) } else { Ok(b) }
+}
+
 impl Api {
     pub fn new(host: &str, token: &str, socks: Option<Socks>, home_only: bool, stop: Arc<AtomicBool>) -> Result<Api, String> {
         // Ключ становится частью адреса запроса.
@@ -144,6 +164,11 @@ impl Api {
     pub fn file(&self, id: &str, max: usize) -> Result<Vec<u8>, Error> {
         let v = self.call("getFile", &json!({ "file_id": id }))?;
         let path = v["file_path"].as_str().ok_or_else(|| self.wrong(0, "no file"))?;
+        // Свой сервер в режиме `--local` файлов не отдаёт, а называет полный путь на своём диске. Настоящему Telegram
+        // такой путь называть незачем.
+        if self.own_server() && full(path) {
+            return local(path, max).map_err(|e| self.wrong(0, &e));
+        }
         let url = format!("{}/file/bot{}/{}", self.base, self.token, path.split('/').map(escape).collect::<Vec<_>>().join("/"));
         let ask = Ask { time: TIME, silence: TIME, home_only: self.home_only, socks: self.socks.as_ref(), ..Ask::get(&url) };
         let reply = send(&ask, Box::new(|| self.stopped())).map_err(|e| self.wrong(0, &e.to_string()))?;

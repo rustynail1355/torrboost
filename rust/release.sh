@@ -3,8 +3,8 @@
 #   ./release.sh            всё; нужны чистая копия, метка v<номер> и адрес repository в Cargo.toml
 #   ./release.sh --try      проба без метки: номер будет с -dev, чужие исходники не скачиваются
 #   ./release.sh sources    только исходники чужих программ
-# Программы и оба образа берутся готовые, сборку не с этого коммита сценарий не примет:
-# сначала ./build.sh, ./build.sh docker и ./build.sh mini. Boost Mini выходит только образом.
+# Программы, оба образа и приложение для Android берутся готовые, сборку не с этого коммита сценарий не примет:
+# сначала ./build.sh, ./build.sh docker, ./build.sh mini и ./build.sh apk. Boost Mini выходит образом и приложением для Android.
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")"
 OUT=out/release
@@ -49,6 +49,11 @@ for img in torrserver-boost torrserver-boost-mini; do for arch in amd64 arm64; d
   got=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$img:$short-$arch" 2>/dev/null || true)
   [ "$got" = "$num $commit" ] || die "образ $img:$short-$arch собран не с этого коммита («$got»): ./build.sh docker, ./build.sh mini"
 done; done
+# Номер и коммит build.sh кладёт в само приложение.
+apk=out/torrserver-boost-mini-android.apk
+[ -f "$apk" ] || die "нет $apk: ./build.sh apk"
+got=$(python3 -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("assets/SOURCE.txt").decode())' "$apk")
+[[ $got = "TorrServer Boost $num, commit $commit."* ]] || die "$apk собран не с этого коммита («$got»): ./build.sh apk"
 
 # Прошлый выпуск убираем только теперь; скачанные исходники остаются, их сверит sources.
 mkdir -p "$OUT/sources"; find "$OUT" -mindepth 1 -maxdepth 1 ! -name sources -exec rm -rf {} +
@@ -68,6 +73,7 @@ for f in linux-amd64 linux-arm64 linux-armv7 windows-amd64 android-arm64; do
   rm -rf "$dir"
 done
 for img in torrserver-boost torrserver-boost-mini; do for arch in amd64 arm64; do docker save "$img:$short-$arch" | gzip > "$OUT/$img-$short-docker-$arch.tar.gz"; done; done
+cp "$apk" "$OUT/torrserver-boost-mini-$short-android.apk"
 # Исходники сервера без замороженного форка на Go и порядков стенда. VERSION заменяет git: из архива собирается та же версия.
 git -C .. archive --prefix="torrserver-boost-$short/" --add-virtual-file="torrserver-boost-$short/rust/VERSION:$num $commit" \
   -o "$PWD/$OUT/torrserver-boost-$short-source.tar.gz" HEAD -- LICENSE README.md README.ru.md .gitignore .github rust ':!rust/STAND.md'

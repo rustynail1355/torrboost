@@ -7,8 +7,21 @@ use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
+// У 32-битного Android место в файле по умолчанию 32 бита, а длинное — у отдельных функций.
+#[cfg(target_os = "android")]
+mod wide {
+    pub use libc::{off64_t as off_t, sendfile64 as sendfile};
+    unsafe extern "C" {
+        // В libc этого объявления нет, в системе функция есть с Android 7.
+        #[link_name = "pwritev64"]
+        pub fn pwritev(fd: libc::c_int, iov: *const libc::iovec, count: libc::c_int, offset: off_t) -> libc::ssize_t;
+    }
+}
+#[cfg(not(target_os = "android"))]
+use libc as wide;
+
 // Иначе фильмы больше 2 ГБ отдавались бы с неверного места.
-const _: () = assert!(size_of::<libc::off_t>() == 8);
+const _: () = assert!(size_of::<wide::off_t>() == 8);
 
 /// Сколько процессоры простаивали и сколько прошло всего. Работа с пониженным приоритетом уступает нам — это простой.
 pub fn cpu() -> Option<(u64, u64)> {
@@ -22,9 +35,9 @@ pub fn read_at(f: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
 }
 
 pub fn send_file(s: &TcpStream, f: &File, at: u64, len: usize) -> io::Result<()> {
-    let (mut off, mut left) = (at as libc::off_t, len);
+    let (mut off, mut left) = (at as wide::off_t, len);
     while left > 0 {
-        let n = unsafe { libc::sendfile(s.as_raw_fd(), f.as_raw_fd(), &mut off, left) };
+        let n = unsafe { wide::sendfile(s.as_raw_fd(), f.as_raw_fd(), &mut off, left) };
         if n > 0 {
             left -= n as usize;
             continue;
@@ -117,7 +130,7 @@ pub fn write_at(f: &File, parts: &[io::IoSlice], mut at: u64) -> io::Result<()> 
     for part in parts.chunks(512) {
         let len: usize = part.iter().map(|p| p.len()).sum();
         // IoSlice по устройству — то же, что iovec: это обещает стандартная библиотека.
-        let n = unsafe { libc::pwritev(f.as_raw_fd(), part.as_ptr() as _, part.len() as i32, at as libc::off_t) };
+        let n = unsafe { wide::pwritev(f.as_raw_fd(), part.as_ptr() as _, part.len() as i32, at as wide::off_t) };
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -172,6 +185,16 @@ pub fn only_owner(path: &Path) -> io::Result<()> {
     }
     p.set_mode(0o600);
     std::fs::set_permissions(path, p)
+}
+
+/// Сколько работает система, вместе со сном.
+pub fn uptime() -> Option<std::time::Duration> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    (unsafe { libc::clock_gettime(CLOCK, &mut t) } == 0).then(|| std::time::Duration::from_secs(t.tv_sec as u64))
 }
 
 pub fn memory() -> Option<u64> {

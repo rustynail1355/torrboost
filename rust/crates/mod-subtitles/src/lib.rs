@@ -9,7 +9,7 @@ use find::Track;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use ts_contract::{Chunk, Hash, Torrent};
+use ts_contract::{Chunk, Hash, Phase, Torrent};
 use ts_http::{Request, Response};
 use ts_module::{Context, Core, Def, Module, On};
 
@@ -72,19 +72,19 @@ impl Subtitles {
     /// Открывает раздачу и ждёт список файлов.
     fn open(&self, r: &mut Request, hash: Hash) -> Result<Torrent, u16> {
         let until = Instant::now() + WAIT;
+        let mut seen = false;
         loop {
             if let Some(t) = self.core.open(hash, STEP) {
                 return Ok(t);
             }
-            if !self.core.list().iter().any(|t| t.hash == hash) {
-                return Err(404);
-            }
-            // Раздача есть, но её описания не дождались.
-            if Instant::now() > until || self.needless(r) {
-                return Err(500);
-            }
             // Отказать качалка может и сразу: без паузы вопросы шли бы без остановки.
             std::thread::sleep(Duration::from_millis(50));
+            let open = self.core.list().iter().find(|t| t.hash == hash).map(|t| t.phase != Phase::Closed).ok_or(404u16)?;
+            // Раздача есть, но её описания не дождались. Была открыта и закрылась — её закрыл человек: снова не открываем.
+            if Instant::now() > until || self.needless(r) || seen && !open {
+                return Err(500);
+            }
+            seen |= open;
         }
     }
 

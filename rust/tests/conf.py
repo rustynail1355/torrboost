@@ -103,8 +103,27 @@ def ours(b, root, port):
         # правка руками на ходу
         open(path, "a").write("as_torrserver = yes\n"); check("правка руками подхвачена", wait(q, lambda: q.req("GET", "/echo")[2] == b"MatriX.152"))
     finally: q.stop()
+    # вторая копия, которой порт не достался, файл работающей не трогает
+    open(path, "w").write(f"[server]\nport = {q.port}\nlisten = 127.0.0.1\n[network]\nproxy = socks5://127.0.0.1:1\n")
+    q.p = C.subprocess.Popen([b, "--path", root + "/cfg"], stdout=q.log, stderr=q.log)
+    try:
+        wait(q, lambda: q.req("GET", "/echo")[0] == 200); open(path, "w").close()
+        r = C.subprocess.run([b, "--path", root + "/cfg", "--port", str(q.port), "--ip", "127.0.0.1"], capture_output=True, text=True, timeout=60); time.sleep(6)
+        now = next(i for i in json.loads(q.req("GET", "/conf")[2])["items"] if i["key"] == "network.proxy")["value"]
+        check("вторая копия: файл цел, прокси действует", r.returncode != 0 and os.path.getsize(path) == 0 and "127.0.0.1:1" in now, (r, now))
+    finally: q.stop()
+    # пустой файл при запуске: возвращаются последние рабочие настройки, вместе с портом и прокси
+    q.p = C.subprocess.Popen([b, "--path", root + "/cfg"], stdout=q.log, stderr=q.log)
+    try: check("пустой файл: вернулись последние настройки", wait(q, lambda: q.req("GET", "/echo")[0] == 200) and "socks5://127.0.0.1:1" in text() and f"port = {q.port}" in text(), text()[:200])
+    finally: q.stop()
+    # копии нет: вместо файла образец, пустой — рядом
+    os.remove(path + ".last"); open(path, "w").close(); q.p = C.subprocess.Popen([b, "--path", root + "/cfg", "--port", str(q.port), "--ip", "127.0.0.1"], stdout=q.log, stderr=q.log)
+    try: check("пустой файл: сервер поднялся", wait(q, lambda: q.req("GET", "/echo")[0] == 200))
+    finally: q.stop()
+    check("пустой файл: записан образец", text().startswith("# torrserver.conf") and "\n#port " in text() and "\n#dlna " in text() and os.path.getsize(path + ".bad") == 0, text()[:200])
+    open(path, "w").write("[server]\nport = 9000\n")
     r = C.subprocess.run([b, "--path", root + "/cfg", "--reset-settings"], capture_output=True, text=True)
-    check("--reset-settings", r.returncode == 0 and "#port" in text() and os.path.exists(root + "/cfg/settings.json.bak"), r)
+    check("--reset-settings", r.returncode == 0 and "\n#dlna " in text() and "port = 9000" in open(path + ".bak").read() and not os.path.exists(path + ".last") and os.path.exists(root + "/cfg/settings.json.bak"), r)
     logs = open(root + "/out.log").read() + open(root + "/out2.log").read(); check("в журнале нет ключей", "ключ\"" not in logs)
 
 

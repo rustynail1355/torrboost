@@ -27,6 +27,7 @@ impl Secrets {
         let note = match std::fs::read(&s.path) {
             Ok(b) => match serde_json::from_slice(&b) {
                 Ok(all) => {
+                    let _ = ts_sys::only_owner(&s.path); // прежние сборки в Windows оставляли его открытым
                     (s.all, s.boot) = (all, b);
                     None
                 }
@@ -74,7 +75,7 @@ impl Secrets {
             if self.closed {
                 return Err(io::Error::other("secrets.json не читается, посмотрите права на него"));
             }
-            ts_sys::save(&self.path, &serde_json::to_vec_pretty(&all)?)?;
+            ts_sys::save_secret(&self.path, &serde_json::to_vec_pretty(&all)?)?;
             self.all = all;
         }
         Ok(())

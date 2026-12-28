@@ -53,7 +53,7 @@ This repository holds two versions built from the same code. The download engine
 | What is missing | — | HTTPS, DLNA, search, subtitles and transcoding in the browser, watched marks and resume positions in Kodi add-ons, network discovery and the other modules |
 | Docker image | about 33 MB | about 8.5 MB |
 | Memory with no torrents | 4.7 MB | 3.5 MB |
-| What to download | the archive for your system or `torrserver-boost-3.0.0-docker-….tar.gz` | `torrserver-boost-mini-3.0.0-docker-….tar.gz`, Docker only for now |
+| What to download | the archive for your system or `torrserver-boost-3.0.1-docker-….tar.gz` | `torrserver-boost-mini-3.0.1-docker-….tar.gz` or the Android app, `torrserver-boost-mini-3.0.1-android.apk` |
 
 If unsure, take Boost: modules that are off do not run. The load during playback is the same, as the [measurements](#measurements) show. Mini has not been run with Kodi yet.
 
@@ -64,9 +64,9 @@ Files are on the [releases](https://github.com/rustynail1355/torrserver-boost/re
 **Docker:**
 
 ```sh
-docker load -i torrserver-boost-3.0.0-docker-amd64.tar.gz
+docker load -i torrserver-boost-3.0.1-docker-amd64.tar.gz
 docker run -d --name torrserver --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 \
-  -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:3.0.0-amd64
+  -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:3.0.1-amd64
 ```
 
 For Mini, replace `torrserver-boost` with `torrserver-boost-mini` in both commands; for ARM, replace `amd64` with `arm64`. Keep `0.0.0.0:` in front of the port: without it Docker opens the port over IPv6 too, and a stranger from the internet may look like a home device to the server. Disk cache, variables and updating are covered in the [image guide](rust/docker/image/README.en.md).
@@ -77,6 +77,8 @@ For Mini, replace `torrserver-boost` with `torrserver-boost-mini` in both comman
 mkdir -p ~/torrserver
 ./torrserver --path ~/torrserver
 ```
+
+**Android and TVs (experimental):** install `torrserver-boost-mini-3.0.1-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains Boost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
 
 **Windows:** unpack the archive and run `torrserver.exe --path C:\torrserver`. The program is not digitally signed, so Windows may warn you and an antivirus may take it for malware: Kaspersky did that to one of our earlier builds. You can check the file against `SHA256SUMS` on the release page.
 
@@ -91,7 +93,7 @@ Open `http://localhost:8090`, or `http://computer-address:8090` from another dev
 - **On from the start:** subtitles from the torrent, track information, discovery on the home network (apps find the server by themselves), site blocking (pages on your list cannot reach the server).
 - **Optional:** password, HTTPS, DLNA, Telegram bot, search in Rutor, Jackett and Prowlarr, TMDB posters, the Media Station X app for TVs, WebDAV network folder, a folder on a Linux disk, a watched folder for .torrent files, transcoding for browsers, access for AI assistants, API description.
 
-Track information needs `ffprobe`, transcoding needs `ffmpeg`. The Docker image of the full version already has both.
+Track information needs `ffprobe`, transcoding needs `ffmpeg`. The Docker image of the full version already has both. Their memory is capped, but the cap does not work on Linux kernels older than 4.7.
 
 ## Differences from TorrServer
 
@@ -116,7 +118,8 @@ Since 27 December 2026 the server has been running in my home on one mini PC: Li
 
 - **Low-power computers and TV boxes.** They are why this project began, but so far there is only the simulation in the table and one TV box, a powerful one. We have not tested on cheap ones yet and make no promises.
 - **ARM:** the 32-bit Linux version was tested on one device, the TV box in the table. The 64-bit one was tested only in an emulator.
-- **Android:** on the TV box with a 32-bit system we ran the `linux-armv7` file. The `android-arm64` file has not been run on a real device. It is a command-line program, not an app.
+- **Android:** on the TV box with a 32-bit system we ran the `linux-armv7` file. The `android-arm64` file is a command-line program and has not been run on a real device.
+- **The Android app** is experimental. On the same TV box, Android 14, we tested starting, stopping and autostart after a reboot; changing the port was tested only in an emulator. It has not been run on 64-bit devices, TVs or other Android versions. With the screen off, a TV may cut network access for apps, and the server will stop responding.
 - **Windows:** on real Windows 11 the server was run on one computer, with an artificial torrent and without a real player. The rest was tested through Wine.
 - **Firefox, Safari and real phones.**
 - **Apps.** TorrServe, Lampa and Kodi add-ons were checked by their code and requests; the apps themselves were not run.

@@ -9,6 +9,7 @@
 - `./build.sh` — проверки, тесты в Linux x86-64, Linux ARM64 (QEMU) и Windows (Wine), программы под все системы в `out/`.
 - `./build.sh check`, `./build.sh test`, `./build.sh windows-amd64` — по отдельности.
 - Под Android программа только собирается: тесты там не запускаются.
+- `./build.sh apk` — приложение для Android и телевизоров с Boost Mini, `./build.sh apk-full` — с полной версией; внутри программы для 32 и 64 бит. Само приложение лежит в `android/`: оно запускает ту же программу и держит её в фоне. Подпись — своим ключом, его один раз создаёт `./build.sh apk-key` в `~/.config/torrserver-boost-apk` (другое место — `APK_KEYS`). Без копии этого ключа обновить установленное приложение нельзя, только удалить вместе с настройками.
 - `./build.sh docker` — образ `torrserver-boost` под amd64 и arm64, проверка — `tests/docker.py <образ>`. Как запускать и какие переменные понятны — `docker/image/README.md`.
 - `./build.sh mini` — образ `torrserver-boost-mini`: сервер, веб-страница и пароль. Исходники те же, набор задают признаки `full` и `mini` в `crates/server/Cargo.toml`; проверки — `tests/mini.py out/torrserver-mini-linux-amd64 out/torrserver-mini.conf` и `tests/docker.py torrserver-boost-mini:<номер>`.
 - `./build.sh ffmpeg` — `ffmpeg` для образа (`docker/ffmpeg`), те же правила, что у `ffprobe`.
@@ -87,5 +88,5 @@
 Номер X.Y.Z хранится в `Cargo.toml`, один на программу, страницу, пакеты и образ `torrserver-boost`.
 
 - Z — исправления, Y — новые возможности, X — изменения, после которых прежние настройки или приложения могут не работать.
-- Первый выпуск — 3.0.0. Чистый номер получает только сборка из метки `v3.0.0` с записью в `CHANGELOG.md`, остальные — `3.0.0-dev+<коммит>`.
+- Чистый номер получает только сборка из метки `v<номер>` с записью в `CHANGELOG.md`, остальные — `<номер>-dev+<коммит>`.
 - `/echo` отдаёт только цифры: на словах падает дополнение TSC для Kodi. Ключ `--as-torrserver` отвечает `MatriX.152`: он для TorrServe на Android и других приложений, которые знают только обычный TorrServer.

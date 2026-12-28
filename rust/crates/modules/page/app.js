@@ -90,7 +90,7 @@ function detail(t){var all=files(t),pl=all.filter(playable),l=S.allf||!pl.length
 l.forEach(function(f){var n=season(f);if(n&&ss.indexOf(n)<0)ss.push(n)});ss.sort(function(a,z){return a-z});
 if(ss.length>1&&!S.allf){s=S.season[t.hash]||ss[0];l=l.filter(function(f){return season(f)===s||!season(f)})}
 var first=l.filter(playable).filter(function(f){return S.seen.indexOf(f.id)<0})[0]||l.filter(playable)[0],busy=t.stat===1&&!all.length;
-return '<h1>'+esc(t.title||t.name||t.hash)+'</h1><div class="row"><span class="dim">'+esc([size(t.torrent_size),cname(t.category)].filter(Boolean).join(', '))+'</span>'+hb('act')+'</div>'+ht('act',L.acth)+'<div id="live"></div><div data-live>'+b('map',L.map+' '+(S.map?'−':'+'),'z',' aria-expanded="'+S.map+'"')+'</div>'+(S.map?'<div id="map" hidden><canvas role="img" aria-label="'+L.map+'"></canvas><p class="h"></p></div>':'')+'<div class="row">'+
+return '<h1>'+esc(t.title||t.name||t.hash)+'</h1><div class="row"><span class="dim">'+esc([size(t.torrent_size),cname(t.category)].filter(Boolean).join(', '))+'</span>'+hb('act')+'</div>'+ht('act',L.acth)+'<p id="lost" class="err" role="alert" hidden></p><div id="live"></div><div data-live>'+b('map',L.map+' '+(S.map?'−':'+'),'z',' aria-expanded="'+S.map+'"')+'</div>'+(S.map?'<div id="map" hidden><canvas role="img" aria-label="'+L.map+'"></canvas><p class="h"></p></div>':'')+'<div class="row">'+
 (first?b('play:'+first.id,L.watch,'p')+(outer('http://x',first.path)?'<a class="b" href="'+esc(outer(link(t,first),first.path))+'">'+pname()+'</a>':''):'')+
 (all.length?'<a class="b" href="/stream/'+encodeURIComponent((t.title||'playlist').replace(/[\\/"]/g,' '))+'.m3u?link='+t.hash+'&amp;m3u">'+L.playlist+'</a>':'')+(S.seen.length&&pl.length>1?'<a class="b" href="/playlist?hash='+t.hash+'&amp;fromlast">'+L.fromlast+'</a>':'')+
 b('test',L.test)+b('magnet','Magnet')+b('ren',L.edit)+'<span data-live>'+b('shut',L.close)+'</span>'+b('del',S.sure==='del'?L.sure:L.del,'d')+'</div>'+tested(t.hash)+
@@ -185,8 +185,8 @@ S.mres.map(function(o){var m=S.mods.filter(function(x){return x.id===o.id})[0],t
 bar.hidden=!h;bar.innerHTML=h}
 function put(e,s){if(e&&e.textContent!==s)e.textContent=s}
 function nums(){var h=S.off?L.offline:'<span>'+rate(S.down)+'</span>'+(S.mem?', <span>'+L.mem+' '+size(S.mem)+'</span>':''),st=$('#st');if(st&&st._h!==h){st._h=h;st.innerHTML=h}
-[].forEach.call(document.querySelectorAll('[data-l]'),function(e){var v=S.live[e.getAttribute('data-l')];put(e,v?(v.stat===1?L.getting1:rate(v.down)):L.rest);e.className=v?'on':''});
-var t=cur(),v=t&&S.live[t.hash],box=$('#live'),c=S.cache,s=document.querySelectorAll('[data-live]');[].forEach.call(s,function(e){e.hidden=!v});if(!box)return;
+[].forEach.call(document.querySelectorAll('[data-l]'),function(e){var v=S.live[e.getAttribute('data-l')];put(e,v?(v.unsaved?L.unsaved:v.stat===1?L.getting1:rate(v.down)):L.rest);e.className=v?v.unsaved?'err':'on':''});
+var t=cur(),v=t&&S.live[t.hash],box=$('#live'),lost=$('#lost'),c=S.cache,s=document.querySelectorAll('[data-live]');if(lost){lost.hidden=!v||!v.unsaved;if(!lost.hidden)put(lost,L.unsavedh.replace('%',function(){return L['why_'+v.unsaved]||v.unsaved}))}[].forEach.call(s,function(e){e.hidden=!v});if(!box)return;
 if(!v){if(box.innerHTML)box.innerHTML='';return}
 if(!box.firstChild)box.innerHTML='<progress max="100" value="0" aria-label="'+L.cache+'"></progress><p class="dim"></p>';
 var cap=c&&c.capacity?Math.min(100,c.filled*100/c.capacity):0;if(box.firstChild.value!==cap)box.firstChild.value=cap;

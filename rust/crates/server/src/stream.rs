@@ -49,7 +49,7 @@ pub fn stream(app: &App, r: &mut Request) -> Response {
     if let Err(e) = app.ready() {
         return crate::app::error(500, &e.to_string());
     }
-    let (src, card) = match links::read(&link, app.own_port, true, app.proxy().as_ref()) {
+    let (src, card) = match links::read(&link, app.own_port, true, Some(&app.engine_set())) {
         Ok(s) => s,
         Err(e) => return e,
     };

@@ -65,6 +65,10 @@ struct State {
     stamp: Stamp,
     /// Текст, с которым сервер запустился.
     boot: Option<String>,
+    /// Файл при запуске был пуст: `boot` — из копии `.last`, а нет её — тоже пуст.
+    empty: bool,
+    /// Копия `.last` уже новее того, с чем сервер запустился.
+    last_new: bool,
     /// Файл был, но не прочитан.
     lost: bool,
     secrets: Secrets,
@@ -87,7 +91,7 @@ fn known(section: &str, key: &str) -> bool {
 impl State {
     /// Строки в файле были, а теперь он пуст: его, скорее всего, как раз переписывают.
     fn emptied(&self, text: &str) -> bool {
-        text.trim_start_matches('\u{feff}').trim().is_empty() && !self.disk.lines.is_empty()
+        save::blank(text) && !self.disk.lines.is_empty()
     }
 }
 
@@ -118,14 +122,7 @@ impl Config {
         let path = dir.join(NAME);
         let at = stamp(&path);
         let mut lost = false;
-        let read = std::fs::read(&path).and_then(|b| match b.contains(&0) {
-            true => Err(std::io::Error::other("он в UTF-16, сохраните его в UTF-8")), // так пишет PowerShell
-            // Весь файл был бы одной строкой, а с # в начале — одним пояснением.
-            false if b.contains(&b'\r') && !b.contains(&b'\n') => {
-                Err(std::io::Error::other("в нём нет обычных концов строк, сохраните его заново"))
-            }
-            false => Ok(b),
-        });
+        let read = std::fs::read(&path).and_then(fit);
         let boot = match read {
             Ok(b) => Some(String::from_utf8(b).unwrap_or_else(|e| {
                 notes.push(format!("ОШИБКА: {NAME} не в UTF-8, русские буквы не прочитаны; сохраните его в UTF-8"));
@@ -138,6 +135,13 @@ impl Config {
                 None
             }
         };
+        let empty = boot.as_deref().is_some_and(save::blank);
+        let last = if empty { save::last(dir) } else { None };
+        let taken = if last.is_some() { save::with_end(&path, save::LAST) } else { path };
+        let boot = last.or(boot);
+        if empty && boot.as_deref().is_some_and(|b| !save::blank(b)) {
+            notes.push(format!("ОШИБКА: {NAME} пуст, действуют последние рабочие настройки из копии"));
+        }
         let mut disk = Conf::parse(boot.as_deref().unwrap_or(""));
         if lost {
             // Был ли пароль включён и кого пускали в dlna, узнать нельзя.
@@ -145,7 +149,7 @@ impl Config {
             disk.module_sets.insert("dlna".into(), [("error".into(), format!("{NAME} не прочитан"))].into());
         }
         if boot.is_some() {
-            notes.push(format!("Настройки взяты из {}", path.display()));
+            notes.push(format!("Настройки взяты из {}", taken.display()));
         }
         notes.extend(disk.problems.iter().map(|p| format!("ОШИБКА в {NAME}: {p}")));
         let (secrets, note) = Secrets::load(dir);
@@ -170,8 +174,22 @@ impl Config {
         if now.num("cache.size") < asked && !disk.cache_lost {
             notes.push(format!("Кэш уменьшен до {} МБ: в памяти он не займёт больше 80 % её объёма", now.num("cache.size") as u64 >> 20));
         }
-        let state =
-            State { base, others, old_closed, old_boot, temp: Old::new(), live: disk.clone(), disk, stamp: at, boot, lost, secrets, now };
+        let state = State {
+            base,
+            others,
+            old_closed,
+            old_boot,
+            temp: Old::new(),
+            live: disk.clone(),
+            disk,
+            stamp: at,
+            boot,
+            empty,
+            last_new: false,
+            lost,
+            secrets,
+            now,
+        };
         Ok((Config { dir: dir.into(), flags: set, mod_flags, ram, state: Mutex::new(state) }, notes))
     }
 
@@ -293,14 +311,16 @@ impl Config {
             return None;
         }
         s.stamp = at;
-        let new = match std::fs::read_to_string(self.path()) {
+        let read = std::fs::read(self.path()).and_then(fit);
+        let text = match read.and_then(|b| String::from_utf8(b).map_err(std::io::Error::other)) {
             // Редактор сначала обнуляет файл, потом пишет: пустым он бывает на миг, и прокси пропал бы.
             Ok(t) if s.emptied(&t) => {
                 return Some(vec![format!("Правка {NAME} не принята: файл пуст, действуют прежние настройки")]);
             }
-            Ok(t) => Conf::parse(&t),
+            Ok(t) => t,
             Err(e) => return Some(vec![format!("ОШИБКА: правка {NAME} не прочитана ({e}), действуют прежние настройки")]),
         };
+        let new = Conf::parse(&text);
         let known = |p: &&Problem| !s.disk.problems.iter().any(|o| (&o.name, &o.what) == (&p.name, &p.what));
         let bad: Vec<String> = new.problems.iter().filter(known).map(|p| format!("ОШИБКА в {NAME}: {p}")).collect();
         if !bad.is_empty() {
@@ -318,7 +338,20 @@ impl Config {
         }
         s.disk = new;
         self.refresh(&mut s);
+        self.save_last(&mut s, &text);
         Some(vec![format!("Правка {NAME} принята; то, что меняется только при запуске, ждёт перезапуска")])
+    }
+}
+
+/// Текст ли это, который можно разобрать по строкам.
+fn fit(b: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    match b.contains(&0) {
+        true => Err(std::io::Error::other("он в UTF-16, сохраните его в UTF-8")), // так пишет PowerShell
+        // Весь файл был бы одной строкой, а с # в начале — одним пояснением.
+        false if b.contains(&b'\r') && !b.contains(&b'\n') => {
+            Err(std::io::Error::other("в нём нет обычных концов строк, сохраните его заново"))
+        }
+        false => Ok(b),
     }
 }
 

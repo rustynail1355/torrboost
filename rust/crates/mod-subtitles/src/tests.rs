@@ -55,6 +55,40 @@ impl Core for Stuck {
     }
 }
 
+/// Описания нет, а после первого вопроса человек закрыл раздачу; в списке она осталась, потому что записана.
+struct Shut(std::sync::atomic::AtomicUsize);
+
+impl Core for Shut {
+    fn list(&self) -> Vec<Torrent> {
+        let opened = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        let phase = if opened == 1 { Phase::GettingInfo } else { Phase::Closed };
+        Stuck::default().list().into_iter().map(|t| Torrent { phase, ..t }).collect()
+    }
+    fn shelf(&self) -> Vec<(Torrent, Card)> {
+        vec![]
+    }
+    fn open(&self, _: Hash, _: Duration) -> Option<Torrent> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+    fn stored(&self, _: Hash) -> bool {
+        true
+    }
+    fn reader(&self, _: Hash, _: usize) -> ts_contract::Result<Box<dyn Reader>> {
+        Err(Error::NoFile)
+    }
+}
+
+#[test]
+fn closed_while_waiting_stays_closed() {
+    let (core, m) = (Arc::new(Shut(Default::default())), Manager::new(&DEFS));
+    let (dir, home) = (std::path::PathBuf::new(), Arc::new(Nobody));
+    m.enable("subtitles", Context { dir, core: core.clone(), home, set: Default::default(), direct: true, on: On::default() }).unwrap();
+    let url = format!("/subs/{}/1?track=2", "01".repeat(20));
+    let code = Request::inside("GET", &url, vec![], &AtomicBool::new(false), |r| m.handle(r)).unwrap().code;
+    assert_eq!((code, core.0.load(SeqCst)), (500, 2));
+}
+
 struct Nobody;
 impl Home for Nobody {
     fn port(&self) -> u16 {

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::mpsc::{TryRecvError, sync_channel};
 use std::time::Duration;
-use ts_contract::{Hash, Reader, Torrent};
+use ts_contract::{Hash, Phase, Reader, Torrent};
 use ts_http::{Chunk, Limits, Meta, Request, Response, Server, Source, content};
 use ts_module::Core;
 
@@ -157,17 +157,20 @@ pub fn run(mut c: Command, max: u64, go: &mut Go) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Открывает раздачу и ждёт список файлов.
+/// Открывает раздачу и ждёт список файлов. Закрытую человеком во время ожидания снова не открывает.
 pub fn torrent(core: &dyn Core, hash: Hash, go: &mut Go) -> Result<Torrent, String> {
+    let mut seen = false;
     loop {
         if let Some(t) = core.open(hash, Duration::from_secs(1)) {
             return Ok(t);
         }
-        if !core.list().iter().any(|t| t.hash == hash) {
-            return Err("torrent not found".into());
-        }
         go()?;
         std::thread::sleep(STEP);
+        match core.list().iter().find(|t| t.hash == hash).map(|t| t.phase != Phase::Closed) {
+            None => return Err("torrent not found".into()),
+            Some(false) if seen => return Err("torrent was closed".into()),
+            Some(open) => seen |= open,
+        }
     }
 }
 

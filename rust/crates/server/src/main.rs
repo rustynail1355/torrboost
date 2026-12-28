@@ -230,6 +230,8 @@ pub enum Exit {
     Ports,
 }
 
+/// Образец настроек этой программы: полный или для Mini, готовит `build.rs`.
+const SAMPLE: &str = include_str!(concat!(env!("OUT_DIR"), "/sample.conf"));
 /// Как часто смотреть, не поправили ли файл настроек.
 const CONF_EVERY: Duration = Duration::from_secs(5);
 /// Меньше этого предела открытых файлов хватает на сотню-другую раздач: предупреждаем.
@@ -243,7 +245,7 @@ fn run() -> Result<(), String> {
     let a = args()?;
     let dir = Path::new(&a.path);
     if a.reset {
-        ts_conf::reset_files(dir).map_err(|e| format!("настройки не сброшены: {e}"))?;
+        ts_conf::reset_files(dir, SAMPLE).map_err(|e| format!("настройки не сброшены: {e}"))?;
         println!(
             "Настройки в {} сброшены до обычных, пароли тоже. Прежние файлы лежат рядом с окончанием .bak. Работающий сервер перезапустите; логины в accs.db не тронуты.",
             dir.display()
@@ -378,6 +380,11 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool) -> Res
             r => break r?,
         }
     };
+    // После портов: вторая копия, которой порт не достался, не должна менять файл работающей, та
+    // приняла бы образец за правку и осталась без прокси.
+    if let Some(n) = conf.refill(SAMPLE) {
+        log!("{n}");
+    }
     let set = settings::engine(&v, port);
     ts_names::configure(&set.dns);
     let started = ts_engine::start(&set).or_else(|e| match e {
@@ -409,6 +416,7 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool) -> Res
     }
     if end.is_ok() {
         ts_conf::forget_good(dir);
+        app.conf.keep_last();
         if first && a.ui {
             let ip = ips.iter().find(|ip| !ip.is_unspecified()).map_or("127.0.0.1".into(), |ip| match ip {
                 IpAddr::V6(ip) => format!("[{ip}]"),

@@ -53,6 +53,8 @@ pub struct Glance<'a> {
     /// Список файлов известен.
     pub info: bool,
     pub open: Option<&'a Torrent>,
+    /// Почему не записана, хотя просили: см. `why`.
+    pub unsaved: Option<&'a str>,
 }
 
 /// То, что известно об открытой раздаче сверх качалки.
@@ -67,6 +69,8 @@ struct Known {
     falls: u32,
     /// Запись не удалась: раньше этого времени не повторять.
     again: Option<Instant>,
+    /// Почему запись не удалась, для страницы.
+    unsaved: Option<String>,
     /// Готовая `torrs_hash` и отпечаток того, из чего она собрана: список спрашивают раз в секунду, а сжатие не даром.
     torrs: Option<(u64, String)>,
 }
@@ -75,6 +79,8 @@ struct Known {
 const RETRY: Duration = Duration::from_secs(10);
 /// Сколько раз открывать заново незаписанную раздачу, которая падает.
 const FALLS: u32 = 3;
+/// Столько незаписанных раздач держим открытыми, хотя их никто не смотрит: закрытая пропала бы из списка.
+const UNSAVED: usize = 20;
 /// Больше трекеров у раздачи не храним: столько же берёт из ссылки `links::clean`.
 const TRACKERS: usize = 40;
 /// Сколько ждать описание раздачи сверх обычного простоя.
@@ -302,12 +308,23 @@ impl Library {
             files: t.files,
         };
         if let Err(e) = self.store.put(hash, item, &info) {
-            crate::log!("ОШИБКА: раздача {hash} не записана в базу: {e}");
-            // Диск может освободиться, а слишком большая раздача меньше не станет.
-            if let Some(k) = lock(&self.cards).get_mut(&hash).filter(|_| e.kind() != std::io::ErrorKind::InvalidData) {
-                (k.save, k.again) = (true, Some(Instant::now() + RETRY));
+            let (why, mut new) = (why(&e), true);
+            if let Some(k) = lock(&self.cards).get_mut(&hash) {
+                // Диск может освободиться, а слишком большая раздача меньше не станет.
+                if e.kind() != std::io::ErrorKind::InvalidData {
+                    (k.save, k.again) = (true, Some(Instant::now() + RETRY));
+                }
+                new = k.unsaved.as_ref() != Some(&why);
+                k.unsaved = Some(why);
+            }
+            // Повторяем раз в 10 секунд, журналу хватит одной строки на причину.
+            if new {
+                crate::log!("ОШИБКА: раздача {hash} не записана в базу: {e}");
             }
             return false;
+        }
+        if lock(&self.cards).get_mut(&hash).and_then(|k| k.unsaved.take()).is_some() {
+            crate::log!("раздача {hash} записана в базу");
         }
         true
     }
@@ -426,15 +443,18 @@ impl Library {
         for t in &open {
             // Открытых единицы, их карточки можно и скопировать; `data` не нужна.
             let brief = |c: &Card| [c.title.clone(), c.category.clone(), c.poster.clone()];
-            let own = lock(&self.cards).get(&t.hash).map(|k| brief(&k.card));
+            let (own, unsaved) = lock(&self.cards).get(&t.hash).map(|k| (brief(&k.card), k.unsaved.clone())).unzip();
+            // Лежащая в базе из списка не пропадёт, даже если новая запись не удалась.
+            let unsaved = unsaved.flatten().filter(|_| !self.stored(t.hash));
             let stored = || self.store.get(t.hash).map(|i| [i.title.clone(), i.category.clone(), i.poster.clone()]);
             let [title, category, poster] = &own.or_else(stored).unwrap_or_default();
-            see(Glance { hash: t.hash, title, category, poster, name: &t.name, info: !t.files.is_empty(), open: Some(t) });
+            let (info, unsaved) = (!t.files.is_empty(), unsaved.as_deref());
+            see(Glance { hash: t.hash, title, category, poster, name: &t.name, info, open: Some(t), unsaved });
         }
         let open: HashSet<Hash> = open.iter().map(|t| t.hash).collect();
         for (hash, i) in self.store.all().iter().filter(|(h, _)| !open.contains(h)) {
             let (title, category, poster, name, info) = (&*i.title, &*i.category, &*i.poster, &*i.name, !i.files.is_empty());
-            see(Glance { hash: *hash, title, category, poster, name, info, open: None });
+            see(Glance { hash: *hash, title, category, poster, name, info, open: None, unsaved: None });
         }
     }
 
@@ -518,9 +538,10 @@ impl Library {
 
     /// Закрывает раздачи, которые никому не нужны, по правилам TorrServer: никто не читает (плеер на
     /// паузе соединение держит, значит читает), не греется, и о ней давно не спрашивали. Без
-    /// описания ждём дольше. Кэш на диске остаётся. Возвращает закрытые.
+    /// описания ждём дольше. Ту, что просили записать, а диск не дал, держим: иначе она молча пропала бы из
+    /// списка. Кэш на диске остаётся. Возвращает закрытые.
     pub fn close_idle(&self, now: Instant) -> Vec<Hash> {
-        let (mut closed, mut lost) = (vec![], vec![]);
+        let (mut closed, mut lost, mut held) = (vec![], vec![], 0);
         let mut live = lock(&self.live);
         live.retain(|&hash, l| {
             let Some(t) = self.get(hash) else {
@@ -548,9 +569,15 @@ impl Library {
             if !over {
                 return true;
             }
+            let unsaved = lock(&self.cards).get(&hash).is_some_and(|k| k.save && k.unsaved.is_some()) && !self.stored(hash);
+            held += unsaved as usize;
+            if unsaved && held <= UNSAVED {
+                return true;
+            }
             match self.shut(hash, false) {
                 Ok(()) => {
-                    crate::log!("раздача {hash} закрыта: никто не смотрит");
+                    let end = if unsaved { ", а записать её в список так и не удалось" } else { "" };
+                    crate::log!("раздача {hash} закрыта: никто не смотрит{end}");
                     closed.push(hash);
                 }
                 Err(e) => crate::log!("раздача {hash} не закрыта: {e}"),
@@ -596,6 +623,20 @@ fn closed(hash: Hash, i: &Item) -> Torrent {
         trackers: i.trackers.clone().into(),
         stats: Stats::default(),
     }
+}
+
+/// Причина, по которой раздача не записана: слово, которое страница переведёт, а если такого нет — ответ системы.
+fn why(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    let word = match e.kind() {
+        // Без номера ошибки это наш собственный предел, а не диск.
+        StorageFull if e.raw_os_error().is_none() => "full",
+        StorageFull | QuotaExceeded => "space",
+        PermissionDenied | ReadOnlyFilesystem => "rights",
+        InvalidData => "big",
+        _ => return e.to_string(),
+    };
+    word.into()
 }
 
 /// Паника в одном запросе не должна закрыть список для остальных.
@@ -848,13 +889,39 @@ mod tests {
         add(&l, 5, true);
         l.save(h(5));
         assert!(l.set(h(0), Card::default()).is_err() && l.card(h(0)).title == "ещё" && !l.stored(h(5)));
+        l.save(h(0)); // эта уже в базе: повторная запись не удалась, но из списка она не пропадёт
+        assert!(l.cards.lock().unwrap()[&h(0)].unsaved.is_some());
+        // Незаписанную не закрываем, сколько бы она ни простояла, и страница знает причину.
+        let unsaved = || {
+            let mut v = vec![];
+            l.glance(|g| v.extend(g.unsaved.map(|w| (g.hash, w.to_string()))));
+            v
+        };
+        assert!(matches!(&unsaved()[..], [(hash, why)] if *hash == h(5) && !why.is_empty()), "{:?}", unsaved());
+        l.close_idle(Instant::now());
+        assert!(!l.close_idle(Instant::now() + IDLE * 100).contains(&h(5)) && l.get(h(5)).is_some());
+        // Но не больше предела: остальные закрываются, как раньше.
+        for i in 100..100 + UNSAVED as u8 {
+            add(&l, i, true);
+            l.save(h(i));
+        }
+        assert_eq!(unsaved().len(), UNSAVED + 1);
+        l.close_idle(Instant::now());
+        l.close_idle(Instant::now() + IDLE * 100);
+        assert_eq!(unsaved().len(), UNSAVED);
+        (100..100 + UNSAVED as u8).for_each(|i| l.close(h(i), false).unwrap());
+        if l.get(h(5)).is_none() {
+            add(&l, 5, true); // лишней могла оказаться и она
+            l.save(h(5));
+        }
+        l.find(h(0)).unwrap(); // простоявшую закрыли, дальше она нужна открытой
         std::fs::remove_file(&base).unwrap();
         std::fs::rename(&away, &base).unwrap();
         l.save_ready();
         assert!(!l.stored(h(5)), "рано");
         l.cards.lock().unwrap().get_mut(&h(5)).unwrap().again = None;
         l.save_ready();
-        assert!(l.stored(h(5)));
+        assert!(l.stored(h(5)) && unsaved().is_empty());
         // Только для чтения: ничего не стирается и не закрывается.
         let conf = ts_conf::Config::open(&dir, &[("server.read_only", "yes".into())]).unwrap().0;
         let ro = Library::new(Some(e.clone()), Arc::new(conf), &dir, 8090);

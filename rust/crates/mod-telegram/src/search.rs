@@ -20,6 +20,10 @@ const SEARCHES: usize = 16;
 /// Раздач из одного источника: дальше этого кнопкой «ещё» не листают, а память они занимают.
 const FOUND: usize = 500;
 const TITLE: usize = 500;
+/// Ссылка длиннее — уже не ссылка на раздачу.
+const LINK: usize = 16 << 10;
+/// Столько байт занимают все поиски вместе; тесно — уходят прежние.
+const VOLUME: usize = 16 << 20;
 const INLINE: usize = 20;
 const INLINE_TITLE: usize = 60;
 /// Telegram ждёт ответа на строку ввода недолго, а Jackett бывает занят минуты.
@@ -52,6 +56,11 @@ impl Found {
         format!("{} S:{} P:{}", cut(size, 50), self.seed, self.peer)
     }
 
+    /// Сколько занимает в памяти.
+    fn weight(&self) -> usize {
+        size_of::<Found>() + [&self.title, &self.size, &self.link, &self.magnet, &self.hash].iter().map(|s| s.capacity()).sum::<usize>()
+    }
+
     /// Что можно отправить в чужой чат.
     fn public(&self) -> Option<String> {
         if self.magnet.starts_with("magnet:") && length(&self.magnet) <= MESSAGE {
@@ -65,6 +74,7 @@ impl Found {
 struct Shown {
     id: String,
     until: Instant,
+    weight: usize,
     found: Arc<[Found]>,
 }
 
@@ -74,15 +84,24 @@ struct Shown {
 pub struct Shelf(Mutex<VecDeque<Shown>>);
 
 impl Shelf {
-    fn put(&self, found: Vec<Found>) -> String {
-        let id = mark();
+    fn put(&self, mut found: Vec<Found>) -> String {
+        let mut left = VOLUME;
+        // Один поиск тоже не больше предела: что не поместилось, отбрасываем с конца.
+        let fits = found.iter().take_while(|f| left.checked_sub(f.weight()).inspect(|n| left = *n).is_some()).count();
+        found.truncate(fits);
+        let (id, weight) = (mark(), found.iter().map(Found::weight).sum::<usize>());
+        self.sweep();
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|s| s.until > Instant::now());
-        if all.len() >= SEARCHES {
+        while all.len() >= SEARCHES || !all.is_empty() && all.iter().map(|s| s.weight).sum::<usize>() + weight > VOLUME {
             all.pop_front();
         }
-        all.push_back(Shown { id: id.clone(), until: Instant::now() + KEEP, found: found.into() });
+        all.push_back(Shown { id: id.clone(), until: Instant::now() + KEEP, weight, found: found.into() });
         id
+    }
+
+    /// Освобождает память, занятую просроченным.
+    pub fn sweep(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).retain(|s| s.until > Instant::now());
     }
 
     fn get(&self, id: &str) -> Option<Arc<[Found]>> {
@@ -122,6 +141,11 @@ fn find(bot: &Bot, site: Site, query: &str, index: Option<u32>, stop: &mut dyn F
 fn first(answer: Value) -> Result<Vec<Found>, String> {
     let mut all: Vec<Found> = serde_json::from_value(answer).map_err(|_| "wrong answer")?;
     all.truncate(FOUND);
+    for f in &mut all {
+        f.title = cut(&f.title, TITLE).to_string();
+        f.size = cut(&f.size, 50).to_string();
+        [&mut f.link, &mut f.magnet, &mut f.hash].into_iter().filter(|s| s.len() > LINK).for_each(|s| *s = String::new());
+    }
     Ok(all)
 }
 
@@ -288,6 +312,21 @@ mod tests {
         let got = first(all.into()).unwrap();
         assert_eq!((got.len(), &*got[FOUND - 1].title), (FOUND, "499"));
         assert!(first(json!({})).is_err());
+        let long = first(json!([{ "Title": "я".repeat(9000), "Link": "a".repeat(LINK + 1), "Magnet": "b" }])).unwrap();
+        assert_eq!((length(&long[0].title) <= TITLE, long[0].source()), (true, "b"));
+    }
+
+    #[test]
+    fn searches_do_not_eat_the_memory() {
+        let s = Shelf::default();
+        let big = || vec![Found { link: "a".repeat(VOLUME / 3), ..Found::default() }];
+        let ids: Vec<_> = (0..4).map(|_| s.put(big())).collect();
+        assert_eq!(ids.iter().map(|id| s.get(id).is_some()).collect::<Vec<_>>(), [false, false, true, true]);
+        let many = s.put((0..9).flat_map(|_| big()).collect());
+        assert_eq!(s.0.lock().unwrap().iter().find(|x| x.id == many).unwrap().found.len(), 2, "один поиск больше предела");
+        s.0.lock().unwrap().iter_mut().for_each(|x| x.until = Instant::now());
+        s.sweep();
+        assert!(s.0.lock().unwrap().is_empty());
     }
 
     #[test]

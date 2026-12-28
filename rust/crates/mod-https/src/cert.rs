@@ -238,10 +238,11 @@ fn write(p: &Pair, cert: &[u8], key: &[u8], cert_first: bool) -> io::Result<()> 
     }
     let (first, second) = if cert_first { ((&p.cert, cert), (&p.key, key)) } else { ((&p.key, key), (&p.cert, cert)) };
     let was = std::fs::read(first.0).ok();
-    ts_sys::save(first.0, first.1)?;
-    ts_sys::save(second.0, second.1).inspect_err(|_| {
+    let save = |to: &Path, b: &[u8]| if to == p.key { ts_sys::save_secret(to, b) } else { ts_sys::save(to, b) };
+    save(first.0, first.1)?;
+    save(second.0, second.1).inspect_err(|_| {
         let _ = match was {
-            Some(b) => ts_sys::save(first.0, &b),
+            Some(b) => save(first.0, &b),
             None => ts_sys::remove(first.0),
         };
     })

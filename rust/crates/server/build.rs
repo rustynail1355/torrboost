@@ -1,8 +1,27 @@
-//! Сведения о программе для Windows: имя, номер и лицензия во вкладке «Подробно» свойств `torrserver.exe`.
+//! Образец настроек внутри программы и сведения о ней для Windows: имя, номер и лицензия во вкладке «Подробно» свойств `torrserver.exe`.
 //! Без них SignPath файл не подпишет, а Windows и антивирусы видят безымянную программу.
 use std::{env, fs, path::PathBuf, process::Command};
 
+const FULL: &str = "../../torrserver.conf.example";
+/// Печатает образец Mini и для Docker, поэтому они не разойдутся.
+const MINI: &str = "../../docker/image/mini-conf.sh";
+
+/// Образец настроек, тот же, что в образе Docker: им заменяется пустой `torrserver.conf`.
+fn sample() {
+    println!("cargo:rerun-if-changed={FULL}");
+    println!("cargo:rerun-if-changed={MINI}");
+    let text = if env::var_os("CARGO_FEATURE_FULL").is_some() {
+        fs::read(FULL).unwrap_or_else(|e| panic!("{FULL}: {e}"))
+    } else {
+        let made = Command::new("sh").arg(MINI).output().unwrap_or_else(|e| panic!("{MINI}: {e}"));
+        assert!(made.status.success() && !made.stdout.is_empty(), "{MINI} не сработал");
+        made.stdout
+    };
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("sample.conf"), text).unwrap();
+}
+
 fn main() {
+    sample();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=TS_VERSION");
     let var = |k: &str| env::var(k).unwrap_or_default();

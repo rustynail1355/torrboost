@@ -18,7 +18,7 @@ pub mod lan;
 pub mod log;
 pub mod net;
 mod program;
-pub use files::{create_dir, create_private, memory, only_owner, place, remove, same_owner, save};
+pub use files::{booted, create_dir, create_private, memory, only_owner, place, remove, same_owner, save, save_secret};
 pub use program::{calm, command, find_program, limit_memory};
 
 #[cfg(unix)]

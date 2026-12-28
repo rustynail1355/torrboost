@@ -1,7 +1,7 @@
 //! Какой блок у кого просить. Порядок форка: сначала редкие куски, которые у пира есть, потом окно от места
 //! чтения вперёд. Блок, который обещали и не прислали за секунду, снова можно просить — у другого.
 //! Свободные блоки — битовая карта, поэтому пробуждение пира не перебирает куски и блоки заново.
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 
 pub const BLOCK: usize = 16384;
@@ -53,6 +53,8 @@ pub struct Pick {
     stale: bool,
     /// (кусок, адрес): не просить, пока спор о том, кто портит, не решён.
     pub avoid: HashSet<(u32, IpAddr)>,
+    /// Кусок целиком поручен одному адресу: остальных, и пришедших позже, о нём не просим.
+    pub only: HashMap<u32, IpAddr>,
     blocks: usize,
     last_blocks: usize,
     /// Через сколько миллисекунд невыполненный блок можно просить у другого.
@@ -73,6 +75,7 @@ impl Pick {
             near: vec![],
             stale: true,
             avoid: HashSet::new(),
+            only: HashMap::new(),
             blocks: piece_len.div_ceil(BLOCK),
             last_blocks: (last as usize).div_ceil(BLOCK),
             repeat: 1000,
@@ -94,6 +97,11 @@ impl Pick {
 
     pub fn count(&self, p: usize) -> usize {
         if p + 1 == self.pieces.len() { self.last_blocks } else { self.blocks }
+    }
+
+    /// Можно ли просить этот кусок у этого адреса.
+    pub fn allows(&self, p: u32, ip: IpAddr) -> bool {
+        self.only.get(&p).is_none_or(|a| *a == ip) && (self.avoid.is_empty() || !self.avoid.contains(&(p, ip)))
     }
 
     pub fn missing(&self, p: usize) -> bool {
@@ -211,10 +219,7 @@ impl Pick {
     }
 
     fn take_from(&mut self, p: usize, ip: IpAddr, mut n: usize, now: u64, q: &mut VecDeque<Req>) {
-        if !self.avoid.is_empty() && self.avoid.contains(&(p as u32, ip)) {
-            return;
-        }
-        if n == 0 {
+        if n == 0 || !self.allows(p as u32, ip) {
             return;
         }
         let repeat = self.repeat;

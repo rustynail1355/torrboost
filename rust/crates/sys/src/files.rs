@@ -16,7 +16,8 @@ pub fn same_owner(path: &Path, like: &Metadata) {
     os::same_owner(path, like);
 }
 
-/// Закрывает файл от всех, кроме владельца. В Windows права берутся от папки, там ничего не меняется.
+/// Закрывает файл от всех, кроме владельца; в Windows — ещё системы и администраторов. Где диск прав не хранит, Windows
+/// оставляет файл как есть, об этом — строка в журнале.
 pub fn only_owner(path: &Path) -> io::Result<()> {
     os::only_owner(path)
 }
@@ -33,22 +34,40 @@ pub fn memory() -> Option<u64> {
     os::memory()
 }
 
+/// Когда включили систему, секунды от 1970 года; 0 — неизвестно.
+pub fn booted() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    os::uptime().and_then(|up| now.checked_sub(up)).map_or(0, |d| d.as_secs())
+}
+
 /// Записывает файл целиком или не трогает прежний, что бы ни случилось посередине, вплоть до
 /// выключения питания. Права и владелец остаются прежними, у нового файла — 0600.
 pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
+    put(path, data, false)
+}
+
+/// То же для файла с паролями или ключом. В Windows обычный новый файл видят все, кому видна папка, а этот — нет.
+pub fn save_secret(path: &Path, data: &[u8]) -> io::Result<()> {
+    put(path, data, true)
+}
+
+fn put(path: &Path, data: &[u8], secret: bool) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let _ = fs::remove_file(&tmp);
-    let r = write(path, &tmp, data);
+    let r = write(path, &tmp, data, secret);
     if r.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     r
 }
 
-fn write(path: &Path, tmp: &Path, data: &[u8]) -> io::Result<()> {
+fn write(path: &Path, tmp: &Path, data: &[u8], secret: bool) -> io::Result<()> {
     let mut f = create_private(tmp)?;
+    if secret {
+        only_owner(tmp)?; // раньше, чем в нём появятся данные
+    }
     f.write_all(data)?;
     if let Ok(old) = fs::metadata(path) {
         same_owner(tmp, &old);
@@ -101,14 +120,22 @@ mod tests {
         let path = dir.join("a");
         fs::write(dir.join("a.tmp"), "остаток после сбоя").unwrap();
         for text in ["раз", "два"] {
-            save(&path, text.as_bytes()).unwrap();
-            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            for save in [save, save_secret] {
+                save(&path, text.as_bytes()).unwrap();
+                assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            }
         }
         assert!(!dir.join("a.tmp").exists());
         assert!(save(&dir.join("нет/a"), b"").is_err());
         remove(&path).unwrap();
         remove(&path).unwrap();
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn knows_when_the_system_started() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert!((1_600_000_000..=now).contains(&booted()), "{}", booted());
     }
 
     #[test]

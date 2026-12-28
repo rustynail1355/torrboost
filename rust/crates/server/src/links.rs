@@ -3,13 +3,13 @@
 use crate::app::error;
 use crate::library::Card;
 use crate::{own, torrs};
-use ts_contract::{Hash, Proxy, Source};
+use ts_contract::{Hash, Settings, Source};
 use ts_http::Response;
 
 /// Разбирает ссылку; карточка заполнена тем, что было в самой ссылке. `bare` — принять и
 /// `torrs` без приставки, как это делает `/stream`. Адреса, ведущие на этот же сервер,
 /// отбрасываются; качалка обязана проверять то же сама: `Settings::own_port`.
-pub fn read(link: &str, port: u16, bare: bool, proxy: Option<&Proxy>) -> Result<(Source, Card), Response> {
+pub fn read(link: &str, port: u16, bare: bool, set: Option<&Settings>) -> Result<(Source, Card), Response> {
     if link.starts_with("torrs://") || bare && link.len() > 45 && torrs::is_base62(link) {
         let t = torrs::unpack(link).map_err(|e| error(400, &format!("error parse torrshash: {e}")))?;
         let card = Card { title: t.title.clone(), poster: t.poster, category: t.category, ..Card::default() };
@@ -29,7 +29,7 @@ pub fn read(link: &str, port: u16, bare: bool, proxy: Option<&Proxy>) -> Result<
         let (scheme, rest) = link.split_once(':').unwrap_or_default();
         link = format!("{}:{}", scheme.to_ascii_lowercase(), rest.replace(' ', "%20"));
     }
-    let src = ts_engine::link(&link, proxy).map_err(|e| error(400, &format!("error parse link: {e}")))?;
+    let src = ts_engine::link(&link, set).map_err(|e| error(400, &format!("error parse link: {e}")))?;
     Ok((clean(src, port), Card::default()))
 }
 

@@ -35,7 +35,7 @@ pub fn state(app: &App, r: &Request) -> Response {
         let s = &t.stats;
         live.push(js!({
             "hash": t.hash.to_string(), "stat": if g.info { 3 } else { 1 },
-            "down": s.down_speed as u64, "up": s.up_speed as u64, "peers": s.peers_active, "known": s.peers_known.max(s.peers_active), "seeds": s.seeders,
+            "unsaved": g.unsaved, "down": s.down_speed as u64, "up": s.up_speed as u64, "peers": s.peers_active, "known": s.peers_known.max(s.peers_active), "seeds": s.seeders,
         }));
     });
     json(&js!({ "torrents": live, "rev": format!("{rev:x}"), "cache": cache, "mem": own_memory() })).with("Cache-Control", "no-store")

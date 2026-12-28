@@ -2,7 +2,7 @@
 //! десятки секунд, а вместо файла может прислать перенаправление на magnet.
 
 use crate::api::{refusal, source, torrent_file};
-use crate::find::{Answer, Ask, Fail, Net, Road, Trust, get_once};
+use crate::find::{Answer, Ask, Fail, Net, Road, Trust, get_once, public};
 use crate::proxy::{Proxy, Wait, base64};
 use crate::torrent;
 use std::sync::Arc;
@@ -17,8 +17,10 @@ const TIME: Duration = Duration::from_secs(60);
 const FILE: usize = 32 << 20;
 const MOVES: usize = 10;
 
-/// Не ведёт ли ссылка на сам сервер, проверяет сервер. За .torrent ходим той же дорогой, что и к трекерам.
-pub fn link(s: &str, proxy: Option<&api::Proxy>) -> Result<api::Source> {
+/// Не ведёт ли ссылка на сам сервер, проверяет сервер. За .torrent ходим той же дорогой, что и к трекерам: `set` —
+/// настройки с прокси и внешним адресом. Без них в сеть лучше не ходить.
+pub fn link(s: &str, set: Option<&api::Settings>) -> Result<api::Source> {
+    let proxy = set.and_then(|s| s.proxy.as_ref());
     if s.starts_with("magnet:") {
         return torrent::magnet(s).map(source).ok_or(Error::BadLink);
     }
@@ -29,7 +31,7 @@ pub fn link(s: &str, proxy: Option<&api::Proxy>) -> Result<api::Source> {
     if let Some(why) = refusal(proxy) {
         return Err(Error::Unsupported(why));
     }
-    let road = Road { proxy: proxy.and_then(Proxy::new).map(Arc::new), ..Road::default() };
+    let road = Road { proxy: proxy.and_then(Proxy::new).map(Arc::new), public: set.map(public).unwrap_or_default(), ..Road::default() };
     let host = url.host.clone();
     open(url, &road, TIME).map_err(|why| {
         // Приложения показывают только код 400, поэтому причина нужна и в журнале. Ссылки там быть не должно.
