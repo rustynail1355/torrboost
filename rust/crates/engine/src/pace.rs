@@ -29,8 +29,12 @@ pub struct Film {
     pub calm: bool,
     /// Байт в секунду.
     pub bitrate: Option<f64>,
-    /// Начало файла уже просили у диска: там бывает длительность.
+    /// Где в раздаче искать длительность: сначала в начале файла.
+    pub look: u64,
+    /// Это место уже просили у диска.
     pub asked: bool,
+    /// Сколько раз искали дальше.
+    hops: u8,
     meter: Meter,
     logged: f64,
 }
@@ -51,7 +55,7 @@ pub fn free() -> Pace {
 
 impl Film {
     pub fn new(file: (u64, u64)) -> Film {
-        Film { file, ..Film::default() }
+        Film { file, look: file.0, ..Film::default() }
     }
 
     /// Скорость для такого запаса. До порога действует своя строка, после него скорость на отрезке `smooth`
@@ -128,6 +132,19 @@ impl Film {
         if secs >= 60.0 {
             self.bitrate = Some((self.file.1 - self.file.0) as f64 / secs);
             self.meter.off = true;
+        }
+    }
+
+    /// Что нашлось там, где искали.
+    pub fn found(&mut self, h: Head) {
+        match h {
+            Head::Lasts(secs) => self.lasts(secs),
+            Head::Further(n) => {
+                let to = self.look.saturating_add(n);
+                if to < self.file.1 && self.hops < HOPS {
+                    (self.look, self.asked, self.hops) = (to, false, self.hops + 1);
+                }
+            }
         }
     }
 
@@ -212,8 +229,75 @@ impl Meter {
 /// Сколько байт начала файла нужно, чтобы найти длительность.
 pub const HEAD: u64 = 256 << 10;
 
-/// Длительность из заголовка Matroska, секунды. Данные чужие: любые байты — либо число, либо `None`.
-pub fn duration(b: &[u8]) -> Option<f64> {
+/// Столько раз переходим к следующему месту: у настоящих файлов хватает одного.
+const HOPS: u8 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Head {
+    /// Длительность, секунды.
+    Lasts(f64),
+    /// У MP4 оглавление бывает в конце файла: искать на столько байт дальше. Плеер и сам читает его раньше фильма.
+    Further(u64),
+}
+
+/// Что известно о длительности по началу файла Matroska или MP4. Данные чужие: любые байты — либо ответ, либо `None`.
+pub fn head(b: &[u8]) -> Option<Head> {
+    duration(b).map(Head::Lasts).or_else(|| mp4(b))
+}
+
+/// MP4 и MOV: коробки подряд, у каждой размер и имя; длительность — в `mvhd` внутри `moov`.
+fn mp4(b: &[u8]) -> Option<Head> {
+    const KNOWN: [&[u8; 4]; 10] = [b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot", b"uuid", b"meta", b"sidx"];
+    let mut at = 0u64;
+    loop {
+        // `at` не дальше конца `b`, пока не вышли из цикла.
+        let rest = b.get(at as usize..)?;
+        let (size, kind, body) = boxed(rest)?;
+        if !KNOWN.contains(&&kind) {
+            return None;
+        }
+        if &kind == b"moov" {
+            return mvhd(body).map(Head::Lasts);
+        }
+        at = at.checked_add(size)?;
+        if at.saturating_add(16) > b.len() as u64 {
+            return Some(Head::Further(at));
+        }
+    }
+}
+
+/// Размер вместе с заголовком, имя и тело, обрезанное по концу данных. Размер 0 — до конца файла.
+fn boxed(b: &[u8]) -> Option<(u64, [u8; 4], &[u8])> {
+    let kind = b.get(4..8)?.try_into().ok()?;
+    let (size, head) = match u32::from_be_bytes(b.get(..4)?.try_into().ok()?) {
+        0 => (u64::MAX, 8),
+        1 => (u64::from_be_bytes(b.get(8..16)?.try_into().ok()?), 16),
+        n => (n as u64, 8),
+    };
+    let body = b.get(head..size.min(b.len() as u64) as usize)?;
+    Some((size, kind, body))
+}
+
+fn mvhd(mut moov: &[u8]) -> Option<f64> {
+    loop {
+        let (size, kind, b) = boxed(moov)?;
+        if &kind == b"mvhd" {
+            let four = |i: usize| Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?));
+            let (scale, long) = match b.first()? {
+                0 => (four(12)?, four(16).filter(|n| *n != u32::MAX)? as f64),
+                1 => (four(20)?, u64::from_be_bytes(b.get(24..32)?.try_into().ok()?) as f64),
+                _ => return None,
+            };
+            return Some(long / scale as f64).filter(|s| *s > 0.0 && *s < LONGEST);
+        }
+        moov = moov.get(usize::try_from(size).ok()?..)?;
+    }
+}
+
+const LONGEST: f64 = 48.0 * 3600.0;
+
+/// Длительность из заголовка Matroska, секунды.
+fn duration(b: &[u8]) -> Option<f64> {
     let (id, _, rest) = element(b)?;
     let (seg, mut rest, _) = element(rest)?;
     if id != 0x1A45_DFA3 || seg != 0x1853_8067 {
@@ -236,7 +320,7 @@ pub fn duration(b: &[u8]) -> Option<f64> {
             _ => {}
         }
     }
-    Some(long * scale / 1e9).filter(|s| *s > 0.0 && *s < 48.0 * 3600.0)
+    Some(long * scale / 1e9).filter(|s| *s > 0.0 && *s < LONGEST)
 }
 
 /// Снимает с начала один элемент: номер, тело, остаток. Тело режется по концу данных: у Segment размер
@@ -427,6 +511,53 @@ mod tests {
         }
         for b in [&b""[..], &[0; 1000], b"\0\0\0\x20ftypisom", &[ebml, segment, void].concat()] {
             assert_eq!(duration(b), None);
+        }
+    }
+
+    #[test]
+    fn duration_from_an_mp4() {
+        let el = |kind: &[u8; 4], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes(), &kind[..], body].concat();
+        let short = el(b"mvhd", &[&[0; 12][..], &600u32.to_be_bytes(), &(600 * 7200u32).to_be_bytes(), &[0; 80]].concat());
+        let film = [el(b"ftyp", b"isom\0\0\x02\0"), el(b"free", &[0; 9]), el(b"moov", &[short, el(b"trak", &[0; 500])].concat())].concat();
+        assert_eq!(head(&film), Some(Head::Lasts(7200.0)));
+        // Большие числа, другой порядок в moov, размер mdat восемью байтами.
+        let long = el(b"mvhd", &[&[1][..], &[0; 19], &90_000u32.to_be_bytes(), &(90_000 * 5400u64).to_be_bytes(), &[0; 80]].concat());
+        let moov = el(b"moov", &[el(b"udta", &[0; 40]), long].concat());
+        let start = [el(b"ftyp", b"isom"), [&[0, 0, 0, 1][..], b"mdat", &(40u64 << 30).to_be_bytes(), &[7; 5000]].concat()].concat();
+        assert_eq!((head(&start), head(&moov)), (Some(Head::Further(12 + (40 << 30))), Some(Head::Lasts(5400.0))));
+        // Сам фильм: сначала начало, потом конец; битрейт известен без единой секунды просмотра.
+        let mut f = Film::new((100, 100 + (41 << 30)));
+        f.asked = true;
+        f.found(head(&start).unwrap());
+        assert_eq!((f.look, f.asked, f.exact()), (112 + (40 << 30), false, None));
+        f.found(head(&moov).unwrap());
+        assert_eq!(f.exact(), Some((41u64 << 30) as f64 / 5400.0));
+        // Чужие размеры не уводят за файл и не водят по кругу.
+        let mut f = Film::new((0, 1000));
+        (0..100).for_each(|_| f.found(Head::Further(10)));
+        f.found(Head::Further(u64::MAX));
+        assert_eq!(f.look, 10 * HOPS as u64);
+        for all in [&film, &moov, &start[..200].to_vec()] {
+            for i in 0..all.len() {
+                head(&all[..i]);
+                for x in [0, 1, 0x7F, 0xFF] {
+                    let mut bad = all.clone();
+                    bad[i] = x;
+                    head(&bad);
+                }
+            }
+        }
+        let mut seed = 1u64;
+        for _ in 0..20_000 {
+            let mut b = film[..64].to_vec();
+            for _ in 0..4 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                b[(seed >> 33) as usize % 64] = (seed >> 48) as u8;
+            }
+            head(&b);
+        }
+        for none in [&b""[..], &[0; 1000], b"\0\0\0\x04ftyp\0\0\0\0", b"\0\0\0\x10moov\0\0\0\x08mvhd", &[b'a'; 1000]] {
+            assert_eq!(head(none), None);
         }
     }
 }

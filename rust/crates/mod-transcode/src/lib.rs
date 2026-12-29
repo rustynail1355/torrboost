@@ -15,8 +15,8 @@ mod subs;
 
 use conf::Conf;
 use line::Line;
-use probe::{FORMATS, Probe};
-use run::{Found, GPUS, Give, Gpu, How, Job, Plan, Ready, Seg, Shared, Tone, converts, lock};
+use probe::{FORMATS, Probe, VOICES};
+use run::{Found, GPUS, Give, Gpu, How, Job, Plan, Ready, Seg, Shared, Tone, Voice, converts, lock};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -52,7 +52,7 @@ const TASKS: usize = 32;
 const TEXTS: usize = 32;
 /// Столько раз за один запрос запускаем ffmpeg.
 const TRIES: usize = 3;
-/// С этого номера идут субтитры из соседних файлов.
+/// С этого номера идут субтитры и озвучки из соседних файлов.
 const OUTSIDE: usize = 1000;
 const OUTSIDE_MAX: usize = 16;
 /// Сколько ждать одну такую дорожку и все вместе: без них плейлист не отдаём.
@@ -177,20 +177,21 @@ impl Task {
     }
 
     /// Другая звуковая дорожка: заголовок и куски уже не те.
-    fn listen(&self, audio: i64) {
+    fn listen(&self, audio: i64, voice: Option<Voice>) {
         let mut now = lock(&self.audio);
         if *now == audio {
             return;
         }
         *now = audio;
         let mut plan = lock(&self.plan);
-        let track = plan.probe.audio(audio).cloned();
-        if track.as_ref().map(|t| t.stream) == plan.audio.as_ref().map(|t| t.stream) {
+        let track = track(&plan.probe, audio, voice.as_ref());
+        let which = |t: &Option<probe::Track>, v: &Option<Voice>| (t.as_ref().map(|t| t.stream), v.as_ref().map(|v| v.key));
+        if which(&track, &voice) == which(&plan.audio, &plan.voice) {
             return;
         }
         let p = &**plan;
         let (conf, probe, line, texts) = (p.conf.clone(), p.probe.clone(), p.line.clone(), p.texts.clone());
-        *plan = Arc::new(Plan { key: p.key, len: p.len, conf, probe, line, audio: track, texts });
+        *plan = Arc::new(Plan { key: p.key, len: p.len, conf, probe, line, audio: track, voice, texts });
         drop(plan);
         let old = lock(&self.job).take();
         drop(now);
@@ -200,6 +201,11 @@ impl Task {
     fn touch(&self) {
         *lock(&self.used) = Instant::now();
     }
+}
+
+/// Дорожка, которую слушают: из озвучки, если она есть, иначе из самого фильма.
+fn track(film: &Probe, audio: i64, voice: Option<&Voice>) -> Option<probe::Track> {
+    voice.map_or_else(|| film.audio(audio), Voice::track).cloned()
 }
 
 /// Имя зрителя из запроса: попадает в адреса плейлиста, поэтому только простые знаки.
@@ -427,6 +433,43 @@ impl All {
 
     /// Разбирает файл и проверяет, можно ли его показать.
     fn probe(&self, hash: &str, file: &str, conf: &Conf, go: &mut Go) -> Result<(Key, u64, Probe), Fail> {
+        let (key, len, p) = self.look(hash, file, FORMATS, go)?;
+        fits(conf, &p).map_err(|e| (502, e))?;
+        Ok((key, len, p))
+    }
+
+    /// Озвучка с этим номером: место в списке `/audio`, считая с `OUTSIDE`. Номер меньше — дорожка самого фильма, `None`.
+    fn voice(&self, film: Key, audio: i64, go: &mut Go) -> Result<Option<Voice>, Fail> {
+        let Some(n) = usize::try_from(audio).ok().and_then(|n| n.checked_sub(OUTSIDE)) else { return Ok(None) };
+        let a = self.core.ask("GET", &format!("/audio/{}/{}", film.0, film.1), b"", &mut || go().is_err());
+        if a.code >= 500 {
+            return Err((502, "the list of audio files is not ready".into()));
+        }
+        let list: Vec<Value> = serde_json::from_slice(&a.body).unwrap_or_default();
+        let file = list.get(n).and_then(|x| x["index"].as_u64()).ok_or((404, "no such audio track".to_string()))?;
+        let (key, len, probe) = self.look(&film.0.to_string(), &file.to_string(), VOICES, go)?;
+        let voice = Voice { key, len, probe };
+        voice.track().ok_or((502, "no audio in this file".to_string()))?;
+        if !voice.seeks() {
+            return Err((502, "this audio file has no index, and its frames differ in size: the right minute cannot be found".into()));
+        }
+        Ok(Some(voice))
+    }
+
+    fn listen(&self, t: &Task, audio: i64, go: &mut Go) -> Result<(), Fail> {
+        let was = *lock(&t.audio);
+        if was != audio {
+            let voice = self.voice(t.key, audio, go)?;
+            // Пока озвучку разбирали, зритель мог выбрать другую.
+            if *lock(&t.audio) == was {
+                t.listen(audio, voice);
+            }
+        }
+        Ok(())
+    }
+
+    /// Разбирает файл; `formats` — какие можно открывать.
+    fn look(&self, hash: &str, file: &str, formats: &str, go: &mut Go) -> Result<(Key, u64, Probe), Fail> {
         let slow = |e: String| (if e == "too slow" { 504 } else { 502 }, e);
         let hash: Hash = hash.parse().map_err(|_| slow("wrong hash".into()))?;
         let t = ts_feed::torrent(&*self.core, hash, go).map_err(slow)?;
@@ -440,7 +483,7 @@ impl All {
                 match ready() {
                     Some(p) => p, // пока ждали места, о том же файле спросил другой
                     None => {
-                        let p = self.ask(key, len, go).map_err(slow)?;
+                        let p = self.ask(key, len, formats, go).map_err(slow)?;
                         let mut all = lock(&self.probes);
                         all.truncate(PROBE_KEEP.0 - 1);
                         all.push_front((key, Instant::now(), p.clone()));
@@ -449,16 +492,18 @@ impl All {
                 }
             }
         };
-        fits(conf, &p).map_err(|e| (502, e))?;
         Ok((key, len, p))
     }
 
-    fn ask(&self, key: Key, len: u64, go: &mut Go) -> Result<Probe, String> {
+    fn ask(&self, key: Key, len: u64, formats: &str, go: &mut Go) -> Result<Probe, String> {
         let program = ts_sys::find_program("ffprobe").ok_or("ffprobe is not installed")?;
         let web = ts_feed::Web::start(self.core.clone(), key, len).map_err(|e| format!("no local port: {e}"))?;
         let mut c = ts_sys::command(&program);
         c.args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"]);
-        c.args(["-protocol_whitelist", "http,tcp", "-format_whitelist", FORMATS, &web.url()]);
+        if formats == VOICES {
+            c.args(["-show_packets", "-read_intervals", "%+#32"]); // для `Probe::pace`
+        }
+        c.args(["-protocol_whitelist", "http,tcp", "-format_whitelist", formats, &web.url()]);
         web.fence(&mut c);
         ts_feed::limit(&mut c);
         Probe::read(&ts_feed::run(c, PROBE_MAX, go)?, len)
@@ -554,10 +599,13 @@ impl All {
         let (key, len, probe) = self.probe(hash, file, &conf, go)?;
         let id = viewer.map_or(key.0.to_string(), |v| format!("{}.{v}", key.0));
         let same = |t: &Arc<Task>| t.key == key && t.plan().conf == conf;
-        if let Some(t) = lock(&self.tasks).get(&id).filter(|t| same(t)).cloned() {
-            t.listen(audio);
+        // Отдельной строкой: внутри `if let` замок держался бы, пока разбирают озвучку, и ждали бы все зрители.
+        let old = lock(&self.tasks).get(&id).filter(|t| same(t)).cloned();
+        if let Some(t) = old {
+            self.listen(&t, audio, go)?;
             return Ok(t);
         }
+        let voice = self.voice(key, audio, go)?;
         let mut cues = None;
         if probe.is_matroska() && !converts(&conf, &probe) {
             let _place = Place::wait(&self.probing, PROBES, go).map_err(|e| (504, e))?;
@@ -569,7 +617,7 @@ impl All {
         let texts = probe.tracks.iter().filter(|t| conf.subtitles && t.is_text()).take(TEXTS);
         let texts = texts.map(|t| (t.clone(), Arc::default())).collect();
         let tries = if conf.subtitles { TRIES } else { 0 };
-        let plan = Plan { key, len, audio: probe.audio(audio).cloned(), conf: conf.clone(), probe, line, texts };
+        let plan = Plan { key, len, audio: track(&probe, audio, voice.as_ref()), voice, conf: conf.clone(), probe, line, texts };
         let t = Arc::new(Task {
             id: id.clone(),
             key,
@@ -585,7 +633,7 @@ impl All {
         let mut tasks = lock(&self.tasks);
         if let Some(t) = tasks.get(&id).filter(|t| same(t)).cloned() {
             drop(tasks);
-            t.listen(audio); // тот же плеер спросил дважды сразу
+            self.listen(&t, audio, go)?; // тот же плеер спросил дважды сразу
             return Ok(t);
         }
         old.extend(tasks.insert(id.clone(), t.clone()));
@@ -712,7 +760,7 @@ impl All {
             return Ok(list(hls::video(line, line.index_of_second(seconds), audio)));
         }
         if what == "init.mp4" {
-            t.listen(audio);
+            self.listen(t, audio, &mut self.go(r, WAIT))?;
             let init = self.init(t, line.index_of_second(seconds), r)?;
             return Ok(Response::new(200).with("Content-Type", "video/mp4").bytes(init.bytes.clone()));
         }
@@ -722,7 +770,7 @@ impl All {
             if i >= line.count() {
                 return Err((404, "no such segment".into()));
             }
-            t.listen(audio);
+            self.listen(t, audio, &mut self.go(r, WAIT))?;
             return self.segment(t, i, r);
         }
         let what = what.strip_prefix("subs/").unwrap_or_default();
@@ -995,7 +1043,7 @@ mod tests {
         };
         let key = (Hash([1; 20]), 1);
         let probe = Probe::read(probe::tests::FILM.as_bytes(), 1).unwrap();
-        let plan = Plan { key, len: 1, conf: Conf::default(), audio: None, probe, line: Line::even(6, 1), texts: vec![] };
+        let plan = Plan { key, len: 1, conf: Conf::default(), audio: None, voice: None, probe, line: Line::even(6, 1), texts: vec![] };
         let t = Arc::new(Task {
             id: key.0.to_string(),
             key,

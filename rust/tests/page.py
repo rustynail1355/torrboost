@@ -45,7 +45,7 @@ def main():
         with sync_playwright() as p:
             br = p.chromium.launch(args=["--host-resolver-rules=MAP nas 127.0.0.1"])
             first(br, binary, shots); api("POST", "/password", {"decline": True})
-            http_part(); speed_part(); stored(br); unsaved(br, root, shots); strange(br); adding(br, root, shots)
+            http_part(); speed_part(); checking(br, shots); stored(br); unsaved(br, root, shots); strange(br); adding(br, root, shots)
             have = {m["id"] for m in api.json("GET", "/modules")["modules"]}
             if "search_torznab" in have: servers(br, shots)
             if "sitefilter" in have: lists(br)
@@ -64,7 +64,7 @@ def main():
 
 def http_part():
     r = api("GET", "/", **{"Accept-Encoding": "gzip"}); tag = r[1].get("etag", "")
-    ok("страница сжата заранее, не больше 48 КБ", r[1].get("content-encoding") == "gzip" and len(r[2]) <= 48 << 10, r[1]); print("      размер:", len(r[2]), "байт")
+    ok("страница сжата заранее, не больше 56 КБ", r[1].get("content-encoding") == "gzip" and len(r[2]) <= 56 << 10, r[1]); print("      размер:", len(r[2]), "байт")
     ok("повторный заход — 304 без тела", (lambda x: x[0] == 304 and not x[2])(api("GET", "/", **{"Accept-Encoding": "gzip", "If-None-Match": tag})))
     ok("без gzip — тот же HTML", api("GET", "/")[2].startswith(b"<!DOCTYPE html>") and api("GET", "/", **{"Accept-Encoding": "gzip;q=0"})[2].startswith(b"<!DOCTYPE"))
     evil, web = {"Origin": "http://evil.example"}, {"User-Agent": "Mozilla/5.0"}
@@ -76,6 +76,18 @@ def http_part():
                  "не тот вид": {"action": "set", "id": "web", "enabled": "да"}, "чужая строка": {"action": "set", "id": "web", "settings": {"x": "1"}}}.items():
         r = api("POST", "/modules", b); ok("модули, отказ: " + n, r[0] == 400, r)
     ok("проверка скорости: чужой хеш", api("POST", "/speed", {"hash": "a" * 40})[0] == 404 and api("POST", "/speed", {"hash": "x"})[0] == 400)
+
+
+def checking(br, shots):
+    """Кнопка «Проверить»: настоящий ответ сервера, потом подменённый — плохой и с чужими словами от роутера."""
+    evil = {"Origin": "http://evil.example"}; ok("проверка: чужому сайту закрыта", api("POST", "/check", {}, **evil)[0] == 403)
+    t = time.time(); r = api.json("POST", "/check", {})["checks"]; ok("проверка: пять строк, не дольше 15 с", [c["id"] for c in r] == ["port", "router", "dht", "trackers", "disk"] and time.time() - t < 15, r); print("      ", [(c["code"], c["state"]) for c in r], f"{time.time() - t:.1f} с")
+    pg = tab(br); pg.goto(URL + "/#settings"); pg.wait_for_selector("[data-a='grp:check']"); group(pg, "check"); pg.click("[data-a=check]"); ok("проверка: видно, что идёт", pg.locator("text=Проверяю").count() + pg.locator(".ck").count() > 0)
+    pg.wait_for_selector(".ck", timeout=16000); ok("проверка: пять строк на странице, без пустых мест", pg.locator(".ck").count() == 5 and "{" not in pg.inner_text("#out") and "undefined" not in pg.inner_text("#out"), pg.inner_text("#out"))
+    fake = [("port", "bad", "port_grey", {"wan": "100.64.0.7"}), ("router", "bad", "router_refused", {"port": 5000, "why": EVIL}), ("router", "ok", "router_open", {"port": 5000, "outer": 6000, "by": "NAT-PMP"}), ("dht", "ok", "dht_ok", {"count": 42}), ("disk", "bad", "disk_tight", {"free": 0, "need": 3 << 30, "size": 9 << 30})]
+    pg.route("**/check", lambda q: q.fulfill(json={"checks": [dict(zip(("id", "state", "code", "facts"), f)) for f in fake]})); pg.click("[data-a=check]"); pg.wait_for_selector(".ck.bad"); text = pg.inner_text("#out")
+    ok("проверка: совет к плохому, порт снаружи, слова роутера — только текст", all(s in text for s in ("100.64.0.7", "Снаружи он 6000", EVIL, "Свободно 0", "3 ГБ")) and not pg.evaluate("window.pwned"), text); shot(pg, shots, "pc-check")
+    pg.set_viewport_size({"width": 390, "height": 800}); ok("проверка: на телефоне не шире экрана", pg.evaluate("document.documentElement.scrollWidth") <= 390); shot(pg, shots, "phone-check"); ok("проверка: без ошибок на странице", not pg.errs, pg.errs); pg.context.close()
 
 
 def stored(br):

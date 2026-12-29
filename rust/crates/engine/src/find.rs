@@ -14,7 +14,9 @@ use ts_contract::{OWN_HEADER, ProxyMode, PublicIp, Settings};
 pub struct Me {
     pub ih: [u8; 20],
     pub id: [u8; 20],
+    /// Порт снаружи: по IPv4 роутер мог дать другой, по IPv6 он всегда настоящий.
     pub port: u16,
+    pub port6: u16,
     /// Имя нашего узла DHT.
     pub node: [u8; 20],
     pub net: Net,
@@ -32,6 +34,8 @@ pub struct Road {
     pub blocked: Blocked,
     /// Внешние адреса своего роутера, если они вписаны в настройках: это тоже дом.
     pub public: Vec<IpAddr>,
+    /// Адрес, назначенный для пиров: к трекерам идём с него же. Через прокси не нужен.
+    pub ours: Option<IpAddr>,
     /// Раздачу закрыли или дорогу сменили: новых соединений не начинать, начатое бросить.
     pub gone: AtomicBool,
 }
@@ -115,6 +119,15 @@ impl Trust {
 /// Дом: домашняя сеть, эта машина, сосед по IPv6, внешний адрес роутера (многие отвечают по нему и изнутри).
 fn near(a: &Addr, own: &[IpAddr]) -> bool {
     home(a.ip()) || own.contains(&a.ip()) || neighbour(a.ip())
+}
+
+/// Можно ли верить адресу, который назвал `from`. Домашние адреса чужому знать неоткуда: по его слову сервер стучался бы
+/// в роутер и другие домашние устройства. Сосед по дому называет их честно, а сосед по сети провайдера (100.64.0.0/10) —
+/// только таких же соседей. `own` — внешние адреса своего роутера.
+pub fn told_by(from: IpAddr, own: &[IpAddr]) -> impl Fn(&Addr) -> bool {
+    let shared = |ip: IpAddr| matches!(ip.to_canonical(), IpAddr::V4(ip) if ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64);
+    let (ours, near_isp) = (near(&(from, 0).into(), own) && !shared(from), shared(from));
+    move |a| ours || !near(a, own) || near_isp && shared(a.ip())
 }
 
 /// Внешние адреса, которые человек назвал в настройках.
@@ -291,7 +304,7 @@ pub fn get_once(url: &str, road: &Road, ask: &Ask) -> Result<(Answer, bool), Fai
                 if !trust.fits(a, path, &road.public) || road.blocked.has(a.ip()) {
                     continue;
                 }
-                c = Timed::connect(a, wait).ok();
+                c = Timed::connect(a, road.ours, wait).ok();
                 if c.is_some() {
                     far = !near(a, &road.public);
                     break;
@@ -491,18 +504,32 @@ impl std::fmt::Display for Miss {
     }
 }
 
+/// Ключ, по которому трекер узнаёт нас, даже если адрес сменился: случайный, один до перезапуска. Без него некоторые закрытые
+/// трекеры пиров не дают.
+pub fn key() -> u32 {
+    static KEY: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *KEY.get_or_init(|| {
+        let mut b = [0; 4];
+        ts_sys::random(&mut b);
+        u32::from_ne_bytes(b)
+    })
+}
+
 /// `first` — первый запрос этой раздачи: о нём трекеру говорят отдельно.
 pub fn http(url: &str, me: &Me, v6: bool, trust: Trust, first: bool) -> Result<Reply, Miss> {
     let esc = |b: &[u8]| b.iter().map(|b| format!("%{b:02x}")).collect::<String>();
     let sep = if url.contains('?') { '&' } else { '?' };
     let ours: String = me.public.iter().map(|ip| format!("&ip={ip}&{}={ip}", if ip.is_ipv4() { "ipv4" } else { "ipv6" })).collect();
     let event = if first { "&event=started" } else { "" };
+    // У некоторых трекеров `key` в адресе — личный ключ человека: второго такого же слова не дописываем.
+    let query = url.split_once('?').map_or("", |q| q.1);
+    let key = if query.split('&').any(|p| p.starts_with("key=")) { String::new() } else { format!("&key={:08X}", key()) };
     let b = fetch_why(
         &format!(
-            "{url}{sep}info_hash={}&peer_id={}&port={}&uploaded=0&downloaded=0&left=1&compact=1&numwant=200{event}{ours}",
+            "{url}{sep}info_hash={}&peer_id={}&port={}&uploaded=0&downloaded=0&left=1{key}&compact=1&numwant=200{event}{ours}",
             esc(&me.ih),
             esc(&me.id),
-            me.port
+            if v6 { me.port6 } else { me.port }
         ),
         me.net,
         &me.road,
@@ -629,6 +656,7 @@ mod tests {
             ih: [1; 20],
             id: [2; 20],
             port: 5,
+            port6: 5,
             node: [3; 20],
             net: Net { own_port: 9, v6: true },
             road: Road::default(),
@@ -643,6 +671,12 @@ mod tests {
         assert!(ask(true, true).is_err(), "по IPv6 у этого адреса спрашивать нечего");
         let asked = t.join().unwrap();
         assert!(asked[0].contains("&event=started") && !asked[1].contains("event="), "{asked:?}");
+        // Ключ, по которому трекер узнаёт нас и после смены адреса: один на все запросы до перезапуска.
+        let key = |s: &str| s.split_once("&key=").map(|(_, k)| k[..8].to_string());
+        assert!(key(&asked[0]).is_some_and(|k| k.bytes().all(|b| b.is_ascii_hexdigit())) && key(&asked[0]) == key(&asked[1]), "{asked:?}");
+        let (p, t) = server(vec![ok("de")]);
+        let _ = http(&format!("http://127.0.0.1:{p}/announce?uid=1&key=PASS"), &me, false, Trust::Torrent, true);
+        assert_eq!(t.join().unwrap()[0].matches("key=").count(), 1, "в адресе трекера свой key: это ключ человека, его не подменяем");
         // Сбой — можно повторить скоро, отказ — нельзя.
         for (answer, lost) in [
             ("HTTP/1.1 502 Bad Gateway\r\n\r\n".to_string(), true),

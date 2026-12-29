@@ -7,7 +7,7 @@
 use crate::conf::{AUDIO, Conf};
 use crate::line::Line;
 use crate::mp4::{Init, Piece, Stream};
-use crate::probe::{FORMATS, Probe, Track};
+use crate::probe::{FORMATS, Probe, Track, VOICES};
 use crate::subs::Store;
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -17,7 +17,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use ts_feed::{Alive, Key, Web};
+use ts_feed::{Alive, Key, Part, Web};
 use ts_http::{Chunk, Source};
 use ts_module::Core;
 
@@ -109,6 +109,60 @@ pub fn keeps(c: &Conf, t: &Track) -> bool {
     t.is_browser_aac() || c.keep_audio.contains(&t.name.as_str()) && AUDIO.iter().any(|(n, _)| *n == t.name)
 }
 
+/// Озвучка отдельным файлом той же раздачи.
+#[derive(Clone)]
+pub struct Voice {
+    pub key: Key,
+    pub len: u64,
+    pub probe: Probe,
+}
+
+impl Voice {
+    pub fn track(&self) -> Option<&Track> {
+        self.probe.audio(0)
+    }
+
+    /// Поток без оглавления: до нужного места ffmpeg читал бы его с начала, а за час фильма это сотни мегабайт. Поэтому
+    /// место считаем сами и даём файл с него; здесь — формат, который тогда надо назвать.
+    fn raw(&self) -> Option<&'static str> {
+        ["ac3", "eac3", "dts", "truehd"].into_iter().find(|f| self.probe.container == *f)
+    }
+
+    /// Можно ли начать не с начала. Звук без потерь (TrueHD, DTS-HD MA) отдельным потоком — нельзя: куски в нём разные, и
+    /// где нужная минута, не узнать.
+    pub fn seeks(&self) -> bool {
+        let lossless = |t: &Track| t.name == "truehd" || t.profile.contains("HD MA");
+        self.raw().is_none() || self.probe.pace.is_some() && !self.track().is_some_and(lossless)
+    }
+
+    /// Сколько байт пропустить, чтобы начать с этого времени, и время первого оставшегося куска. Озвучка короче фильма —
+    /// оставляем два последних куска: с пустым файлом ffmpeg не показал бы и видео.
+    fn skip(&self, time: u64) -> (u64, u64) {
+        match self.probe.pace.filter(|_| self.raw().is_some()) {
+            Some((bytes, each)) => ((time / each).min((self.len / bytes).saturating_sub(2)) * bytes, time / each * each),
+            None => (0, 0),
+        }
+    }
+
+    /// Ключи перед адресом файла.
+    fn input(&self, from: u64) -> Vec<String> {
+        let mut a: Vec<String> = vec![];
+        let (skip, time) = self.skip(from);
+        match self.raw().filter(|_| skip > 0) {
+            Some(format) => a.extend(["-f".into(), format.into(), "-itsoffset".into(), secs(time)]),
+            // Без `fastseek`: с ним ffmpeg быстрее, но в mp3 с переменной скоростью промахивается на секунды.
+            None if from > 0 => {
+                if self.probe.is_matroska() {
+                    a.extend(["-seek_timestamp", "1"].map(String::from));
+                }
+                a.extend(["-ss".into(), secs(from)]);
+            }
+            None => {}
+        }
+        a
+    }
+}
+
 /// Что и как показывать; одно на всё время просмотра.
 pub struct Plan {
     pub key: Key,
@@ -117,8 +171,17 @@ pub struct Plan {
     pub probe: Probe,
     pub line: Line,
     pub audio: Option<Track>,
+    /// Файл, из которого `audio`; `None` — из самого фильма.
+    pub voice: Option<Voice>,
     /// Дорожки субтитров, которые можно показать, и место для их реплик.
     pub texts: Vec<(Track, Arc<Store>)>,
+}
+
+impl Plan {
+    /// Идёт ли звук как есть. Озвучку из другого файла переводим всегда: так она ложится на видео по времени.
+    fn keeps(&self, t: &Track) -> bool {
+        self.voice.is_none() && keeps(&self.conf, t)
+    }
 }
 
 /// Выбранное для этого запуска.
@@ -164,7 +227,7 @@ pub fn trial(g: &Gpu, size: &str) -> Vec<String> {
 
 /// Все ключи запуска. От запроса сюда доходят только числа, остальное — наши слова: имена, языки и заголовки
 /// из файла и из запроса в ключи не попадают.
-fn args(p: &Plan, how: How, start: usize, url: &str, texts: Option<SocketAddr>) -> Vec<String> {
+fn args(p: &Plan, how: How, start: usize, urls: [&str; 2], texts: Option<SocketAddr>) -> Vec<String> {
     let mut a: Vec<String> = vec![];
     let mut put = |l: &[&str]| a.extend(l.iter().map(|s| s.to_string()));
     let (video, convert) = (p.probe.video(), converts(&p.conf, &p.probe));
@@ -186,8 +249,16 @@ fn args(p: &Plan, how: How, start: usize, url: &str, texts: Option<SocketAddr>) 
         }
         put(&["-ss", &secs(seek)]);
     }
+    let again = ["-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5", "-i"];
     put(&["-protocol_whitelist", "http,tcp", "-format_whitelist", FORMATS]);
-    put(&["-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5", "-i", url]);
+    put(&again);
+    put(&urls[..1]);
+    if let Some(v) = &p.voice {
+        put(&v.input(p.line.start(start)).iter().map(String::as_str).collect::<Vec<_>>());
+        put(&["-protocol_whitelist", "http,tcp", "-format_whitelist", VOICES]);
+        put(&again);
+        put(&urls[1..]);
+    }
     if let Some(v) = video {
         put(&["-map", &format!("0:{}", v.stream)]);
         if convert {
@@ -217,8 +288,8 @@ fn args(p: &Plan, how: How, start: usize, url: &str, texts: Option<SocketAddr>) 
         }
     }
     if let Some(t) = &p.audio {
-        put(&["-map", &format!("0:{}", t.stream)]);
-        if keeps(&p.conf, t) {
+        put(&["-map", &format!("{}:{}", usize::from(p.voice.is_some()), t.stream)]);
+        if p.keeps(t) {
             put(&["-c:a", "copy"]);
         } else {
             let n = channels(&p.conf, t);
@@ -233,7 +304,7 @@ fn args(p: &Plan, how: How, start: usize, url: &str, texts: Option<SocketAddr>) 
     put(&["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "4096", "-strict", "-2"]);
     let flags = "+frag_keyframe+empty_moov+default_base_moof+frag_discont+negative_cts_offsets+skip_trailer";
     // Заголовок для такого звука ffmpeg составляет по первым его данным.
-    let late = p.audio.as_ref().is_some_and(|t| keeps(&p.conf, t) && (t.name != "aac" || p.probe.container_caps_name == "video/mpegts"));
+    let late = p.audio.as_ref().is_some_and(|t| p.keeps(t) && (t.name != "aac" || p.probe.container_caps_name == "video/mpegts"));
     put(&["-movflags", &format!("{flags}{}", if late { "+delay_moov" } else { "" })]);
     put(&["-frag_duration", "500000", "-flush_packets", "1", "-f", "mp4", "pipe:1"]);
     if let Some(to) = texts {
@@ -574,14 +645,16 @@ fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()
 
 impl Job {
     pub fn start(ffmpeg: &Path, core: Arc<dyn Core>, p: &Arc<Plan>, how: How, start: usize) -> Result<Job, String> {
-        let web = Web::start(core, p.key, p.len).map_err(|e| format!("no local port: {e}"))?;
+        let mut files = vec![Part { key: p.key, len: p.len, skip: 0 }];
+        files.extend(p.voice.iter().map(|v| Part { key: v.key, len: v.len, skip: v.skip(p.line.start(start)).0 }));
+        let web = Web::with(core, files).map_err(|e| format!("no local port: {e}"))?;
         let texts = match p.texts.is_empty() {
             true => None,
             false => Some(ts_sys::listen((web.ip(), 0).into()).map_err(|e| format!("no local port: {e}"))?),
         };
         let to = texts.as_ref().and_then(|l| l.local_addr().ok());
         let mut c = ts_sys::command(ffmpeg);
-        c.args(args(p, how, start, &web.url(), to));
+        c.args(args(p, how, start, [&web.url(), &web.url_of(1)], to));
         web.fence(&mut c);
         match (converts(&p.conf, &p.probe), how.gpu) {
             (false, _) => ts_feed::limit(&mut c),
@@ -730,7 +803,7 @@ mod tests {
     fn plan(conf: Conf, probe: &str, line: Line) -> Plan {
         let probe = Probe::read(probe.as_bytes(), 1).unwrap();
         let texts = probe.tracks.iter().filter(|t| t.is_text()).map(|t| (t.clone(), Arc::default())).collect();
-        Plan { key: (Hash([1; 20]), 1), len: 1, conf, audio: probe.audio(0).cloned(), probe, line, texts }
+        Plan { key: (Hash([1; 20]), 1), len: 1, conf, audio: probe.audio(0).cloned(), voice: None, probe, line, texts }
     }
 
     const S: u64 = 1_000_000_000;
@@ -739,7 +812,7 @@ mod tests {
     #[test]
     fn keys() {
         let to = SocketAddr::from((Ipv4Addr::new(127, 9, 9, 9), 7));
-        let all = |p: &Plan, how, i| args(p, how, i, "http://127.9.9.9:5/x", Some(to)).join(" ");
+        let all = |p: &Plan, how, i| args(p, how, i, ["http://127.9.9.9:5/x", "http://127.9.9.9:5/x/1"], Some(to)).join(" ");
         let cues = || Line::by_cues((0..500).map(|i| i * 10 * S).collect(), 5000 * S).unwrap();
         let p = plan(Conf::default(), FILM, cues());
         let a = all(&p, How::default(), 2);
@@ -777,6 +850,44 @@ mod tests {
         assert!(a.contains("-vaapi_device /dev/dri/renderD128 -hwaccel auto") && a.contains("format=nv12,hwupload -c:v h264_vaapi"), "{a}");
         let keep = Conf { keep_audio: vec!["dts", "ac3"], ..Conf::default() };
         assert!(!keeps(&keep, &p.audio.clone().unwrap()), "DTS в браузере не играет");
+    }
+
+    /// Озвучка из соседнего файла: второй файл с того же места, звук — из него.
+    #[test]
+    fn voice_from_file() {
+        let to = SocketAddr::from((Ipv4Addr::new(127, 9, 9, 9), 7));
+        let voice = |format: &str, codec: &str, profile: &str| {
+            let s = format!(
+                r#"{{"streams":[{{"index":0,"codec_name":"{codec}","profile":"{profile}","codec_type":"audio","channels":2,"sample_rate":"48000"}}],"format":{{"format_name":"{format}","duration":"5000"}},"packets":[{}]}}"#,
+                [r#"{"size":"2012","duration_time":"0.010667"}"#; 8].join(",")
+            );
+            Voice { key: (Hash([1; 20]), 2), len: 1_000_000_000, probe: Probe::read(s.as_bytes(), 1).unwrap() }
+        };
+        let all = |v: Voice, i| {
+            let p = plan(Conf::default(), FILM, Line::by_cues((0..500).map(|i| i * 10 * S).collect(), 5000 * S).unwrap());
+            let p = Plan { audio: v.track().cloned(), voice: Some(v), ..p };
+            args(&p, How::default(), i, ["http://a/x", "http://a/x/1"], Some(to)).join(" ")
+        };
+        let a = all(voice("matroska,webm", "aac", "LC"), 2);
+        assert!(a.contains("-i http://a/x -seek_timestamp 1 -ss 20.000000 -protocol_whitelist http,tcp"), "{a}");
+        assert!(a.contains("-i http://a/x/1 -map 0:1 -c:v copy -tag:v hvc1 -map 1:0 -c:a aac -b:a 256k -ac 2"), "AAC тоже переводим: {a}");
+        assert!(!a.contains("-map 0:2") && a.contains("-map 0:6 -c:s webvtt"), "{a}");
+        assert!(!all(voice("matroska,webm", "aac", "LC"), 0).contains("-ss"));
+        // Без оглавления и с постоянной скоростью — не ищем, а начинаем с нужного байта.
+        let v = voice("ac3", "ac3", "");
+        assert_eq!((v.skip(16 * S), v.skip(0)), ((1500 * 2012, 15_999_999_000), (0, 0)));
+        assert_eq!(v.skip(48 * 3600 * S).0, (1_000_000_000 / 2012 - 2) * 2012, "озвучка короче фильма");
+        let a = all(v, 2);
+        assert!(a.contains(" -f ac3 -itsoffset 19.999998 -protocol_whitelist"), "{a}");
+        // Час DTS: по скорости из заголовка вышло бы на минуту дальше.
+        assert_eq!(voice("dts", "dts", "DTS").skip(3600 * S).0, 3600 * 48000 / 512 * 2012);
+        let seeks = |f, c, p| voice(f, c, p).seeks();
+        assert!(seeks("dts", "dts", "DTS") && seeks("flac", "flac", "") && seeks("matroska,webm", "truehd", ""));
+        assert!(!seeks("dts", "dts", "DTS-HD MA") && !seeks("truehd", "truehd", ""));
+        let mut v = voice("eac3", "eac3", "");
+        v.probe.pace = None;
+        assert!(!v.seeks(), "куски разные");
+        assert_eq!(voice("flac", "flac", "").skip(20 * S).0, 0);
     }
 
     fn film() -> Plan {

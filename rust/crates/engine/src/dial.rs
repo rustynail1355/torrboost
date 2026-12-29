@@ -25,19 +25,23 @@ pub struct Cand {
     rest: u64, // раньше этого времени не звоним, даже если ждут
     due: u64,  // позвонили раньше срока, а срок был такой; 0 — звонок обычный
     fails: u32,
-    pub plain: bool, // шифрованное начало не приняли
-    pub utp: bool,   // по TCP соединяется, но тут же рвёт: пробуем только uTP
+    urged: u64, // когда звонили сразу, не выждав срока: связь пропала не по вине пира
+    /// Первый способ начать разговор не приняли: теперь вторым. Какой из них без шифра, решает `Dialer::open`.
+    pub other: bool,
+    /// Правило о шифре сменилось посреди звонка: его неудача ничего не значит.
+    anew: bool,
+    pub utp: bool, // по TCP соединяется, но тут же рвёт: пробуем только uTP
     busy: bool,
     rumor: bool, // назвал только другой пир: такое место уступает адресу от трекера и DHT
 }
 
 impl Cand {
-    fn free(&self, a: &Addr, mem: &Memory, now: u64) -> bool {
-        self.next <= now && self.fits(a, mem)
+    fn free(&self, a: &Addr, ours: Option<IpAddr>, mem: &Memory, now: u64) -> bool {
+        self.next <= now && self.fits(a, ours, mem)
     }
 
-    fn fits(&self, a: &Addr, mem: &Memory) -> bool {
-        !self.busy && mem.rank(*a).is_some() && !mem.recently_dropped(a.ip())
+    fn fits(&self, a: &Addr, ours: Option<IpAddr>, mem: &Memory) -> bool {
+        !self.busy && ts_sys::net::source(ours, a.ip()).is_ok() && mem.rank(*a).is_some() && !mem.recently_dropped(a.ip())
     }
 }
 
@@ -85,8 +89,12 @@ impl Rush {
 pub struct Dialer {
     /// Звонить и по IPv6.
     pub v6: bool,
+    /// С какого адреса звоним; куда с него не попасть, тому не звоним. Через прокси — пусто.
+    pub ours: Option<IpAddr>,
     /// Без шифра не звонить даже тем, кто его не принял.
     pub encrypt: bool,
+    /// Звонить сначала без шифра, а с шифром — тем, кто так не принял. Нет — наоборот.
+    pub open: bool,
     /// Кому звонить запрещено.
     pub blocked: Blocked,
     /// Сколько адресов помнить.
@@ -102,7 +110,9 @@ impl Default for Dialer {
     fn default() -> Dialer {
         Dialer {
             v6: false,
+            ours: None,
             encrypt: false,
+            open: false,
             blocked: Blocked::default(),
             reserve: ts_contract::Tuning::default().reserve,
             connect: ts_contract::Tuning::default().connect_timeout.as_micros() as u64,
@@ -165,26 +175,32 @@ impl Dialer {
     /// а живые адреса ждали бы за ними. `late` — кого ждём сверх очереди: иначе, взяв лишнюю сотню адресов, мы сочли бы
     /// очередь короткой и держали молчащих дольше. Никто не ждёт — они никому не мешают.
     pub fn patience(&self, late: usize, mem: &Memory, now: u64) -> u64 {
-        let waiting = self.all.iter().filter(|(a, c)| c.free(a, mem, now)).count();
+        let waiting = self.all.iter().filter(|(a, c)| c.free(a, self.ours, mem, now)).count();
         let queue = if waiting == 0 { 0 } else { waiting + late };
         (self.connect * FEW_CALLS as u64 / (queue + FEW_CALLS) as u64).max(3 * SEC)
     }
 
     pub fn next_ready(&self, mem: &Memory, now: u64) -> bool {
-        self.all.iter().any(|(a, c)| c.free(a, mem, now))
+        self.all.iter().any(|(a, c)| c.free(a, self.ours, mem, now))
     }
 
-    /// Следующий адрес: сначала те, кто раньше отдавал быстро, потом с меньшим числом неудач, молчуны последними.
+    /// Начать ли разговор без шифра.
+    fn plain(&self, c: &Cand) -> bool {
+        !self.encrypt && c.other != self.open
+    }
+
+    /// Следующий адрес, начинать ли без шифра и только ли по uTP: сначала те, кто раньше отдавал быстро, потом с меньшим числом неудач, молчуны последними.
     pub fn next(&mut self, mem: &Memory, now: u64) -> Option<(Addr, bool, bool)> {
         let a = *self
             .all
             .iter()
-            .filter(|(a, c)| c.free(a, mem, now))
+            .filter(|(a, c)| c.free(a, self.ours, mem, now))
             .min_by_key(|(a, c)| (mem.rank(**a), c.fails + c.rumor as u32, c.fails, c.next))?
             .0;
         let c = self.all.get_mut(&a).unwrap();
         (c.busy, c.rest) = (true, now + AGAIN);
-        Some((a, c.plain, c.utp))
+        let c = &self.all[&a];
+        Some((a, self.plain(c), c.utp))
     }
 
     /// Никто не подключён, а человек ждёт: адрес, которому звонить ещё рано, но с прошлого звонка прошло `AGAIN`.
@@ -197,28 +213,46 @@ impl Dialer {
         if self.early.1 >= FEW_CALLS {
             return None;
         }
-        let rested = |a: &Addr, c: &Cand| c.next > now && c.rest <= now && c.fits(a, mem);
+        let rested = |a: &Addr, c: &Cand| c.next > now && c.rest <= now && c.fits(a, self.ours, mem);
         let a = *self.all.iter().filter(|(a, c)| rested(a, c)).min_by_key(|(a, c)| (mem.rank(**a), c.fails > 0, c.rest))?.0;
         self.early.1 += 1;
         let c = self.all.get_mut(&a).unwrap();
         (c.busy, c.rest, c.due) = (true, now + AGAIN, c.next);
-        Some((a, c.plain, c.utp))
+        let c = &self.all[&a];
+        Some((a, self.plain(c), c.utp))
     }
 
-    /// Требование шифра сменилось: прежние неудачи ничего не значат. Занятые адреса не трогаем.
-    pub fn demand(&mut self, encrypt: bool) {
-        self.encrypt = encrypt;
+    /// Стоит ли звонить с шифром тому, кто промолчал в ответ на открытое приветствие. Один раз: мёртвых адресов много.
+    pub fn untried(&self, a: &Addr) -> bool {
+        self.open && self.all.get(a).is_some_and(|c| c.fails == 0 && c.due == 0)
+    }
+
+    /// Правило о шифре сменилось: прежние неудачи ничего не значат. Кому звоним сейчас, тем при неудаче — сразу заново.
+    pub fn demand(&mut self, encrypt: bool, open: bool) {
+        (self.encrypt, self.open) = (encrypt, open);
+        self.all.values_mut().filter(|c| c.busy).for_each(|c| c.anew = true);
         self.all.values_mut().filter(|c| !c.busy).for_each(|c| {
-            if c.fails > 0 || c.plain || c.utp {
-                *c = Cand::default();
+            if c.fails > 0 || c.other || c.utp {
+                *c = Cand { rumor: c.rumor, ..Cand::default() };
             }
         });
+    }
+
+    /// Связь пропала не по вине пира: звоним сразу. Пропадает снова и снова — дело в нём самом: ждём обычный срок.
+    pub fn at_once(&mut self, a: Addr, now: u64) {
+        let ready = |c: &&mut Cand| !c.busy && (c.urged == 0 || now - c.urged > 5 * 60 * SEC);
+        if let Some(c) = self.all.get_mut(&a).filter(ready) {
+            (c.next, c.urged) = (now, now);
+        }
     }
 
     /// Не дозвонились не по вине пира: скоро повторим.
     pub fn later(&mut self, a: Addr, now: u64) {
         if let Some(c) = self.all.get_mut(&a).filter(|c| c.busy) {
             (c.busy, c.next, c.due) = (false, c.due.max(now + 5 * SEC), 0);
+            if std::mem::take(&mut c.anew) {
+                (c.other, c.utp) = (false, false);
+            }
         }
     }
 
@@ -228,19 +262,25 @@ impl Dialer {
         // TCP и uTP одного адреса кончаются и вместе, а звонок был один.
         let Some(c) = self.all.get_mut(&a).filter(|c| c.busy) else { return };
         c.busy = false;
-        if refused && !c.plain && !self.encrypt {
-            (c.plain, c.next) = (true, now);
+        let anew = std::mem::take(&mut c.anew);
+        if anew {
+            (c.other, c.utp) = (false, false);
+        }
+        if anew && !reached {
+            *c = Cand { rumor: c.rumor, ..Cand::default() };
+        } else if refused && !c.other && !self.encrypt {
+            (c.other, c.next) = (true, now);
         } else if refused && tcp {
-            (c.plain, c.utp, c.next) = (false, true, now);
+            (c.other, c.utp, c.next) = (false, true, now);
         } else if reached {
             (c.fails, c.due, c.rest, c.next) = (0, 0, now + AGAIN, now + 60 * SEC);
             c.rumor = false; // там и правда кто-то есть
         } else if c.due > 0 {
             // Лишняя попытка обычный срок не отодвигает и неудачей не считается.
-            (c.plain, c.utp, c.next, c.due) = (false, false, c.due.max(now + AGAIN), 0);
+            (c.other, c.utp, c.next, c.due) = (false, false, c.due.max(now + AGAIN), 0);
         } else {
             c.fails += 1;
-            (c.plain, c.utp) = (false, false);
+            (c.other, c.utp) = (false, false);
             c.next = now + ((30 * SEC) << c.fails.min(6));
         }
     }
@@ -287,6 +327,17 @@ mod tests {
         assert_eq!(calling(&v, false, now), ([a(1), a(2), a(3)].into(), [].into()));
     }
 
+    /// Для пиров назначен адрес IPv6: до IPv4 с него не дойти, и ждать таких незачем.
+    #[test]
+    fn addresses_out_of_reach_are_not_called() {
+        let (mut d, mem) = (Dialer { v6: true, ours: "2001:db8::2".parse().ok(), ..Dialer::default() }, Memory::default());
+        d.add(["9.9.9.9:5", "8.8.8.8:5", "[2001:db8::9]:5"].map(|a| a.parse().unwrap()));
+        assert_eq!(d.next(&mem, SEC).map(|n| n.0.to_string()).as_deref(), Some("[2001:db8::9]:5"));
+        assert!(d.next(&mem, SEC).is_none() && !d.next_ready(&mem, SEC) && d.again(&mem, SEC).is_none());
+        d.ours = None; // включили прокси
+        assert!(d.next(&mem, SEC).is_some_and(|n| n.0.is_ipv4()));
+    }
+
     #[test]
     fn forbidden_addresses_are_not_called() {
         let mut d = Dialer { blocked: Blocked::of("x:9.9.9.0-9.9.9.255"), ..Dialer::default() };
@@ -315,6 +366,60 @@ mod tests {
         assert_eq!(d.patience(100, &mem, SEC), 20 * SEC, "звать больше некого — ждём, сколько обычно");
         d.add((200..220).map(a));
         assert!(d.patience(100, &mem, SEC) < 4 * SEC);
+    }
+
+    /// Пир здоровается, а дальше его пакеты теряются: сразу звоним один раз, потом как всем.
+    #[test]
+    fn a_road_lost_again_is_not_called_at_once() {
+        let (mut d, mem) = (Dialer::default(), Memory::default());
+        let a: Addr = "9.9.9.9:5".parse().unwrap();
+        d.add([a]);
+        let lost = |d: &mut Dialer, now| {
+            assert!(d.next(&mem, now).is_some());
+            d.gone(a, true, false, true, now);
+            d.at_once(a, now);
+            d.next_ready(&mem, now)
+        };
+        assert!(lost(&mut d, SEC));
+        assert!(!lost(&mut d, 21 * SEC));
+        assert!(!lost(&mut d, 90 * SEC));
+        assert!(lost(&mut d, 400 * SEC), "прошло больше пяти минут");
+    }
+
+    /// Четыре звонка по кругу: без шифра, с шифром и то же только по uTP. Правило сменили посреди звонка — круг начинаем заново.
+    #[test]
+    fn plain_calls_come_first_when_told() {
+        let (mut d, mem) = (Dialer { open: true, ..Dialer::default() }, Memory::default());
+        let a: Addr = "9.9.9.9:5".parse().unwrap();
+        d.add([a]);
+        let call = |d: &mut Dialer, tcp| {
+            let x = d.next(&mem, SEC).map(|x| (x.1, x.2));
+            d.gone(a, false, true, tcp, SEC);
+            x
+        };
+        let ways = [true, true, false, false].map(|tcp| call(&mut d, tcp));
+        assert_eq!(ways, [Some((true, false)), Some((false, false)), Some((true, true)), Some((false, true))]);
+        assert_eq!(call(&mut d, true), None, "неудача: ждём минуту");
+        for open in [false, true] {
+            d.all.clear();
+            d.open = !open;
+            d.add([a]);
+            assert_eq!(d.next(&mem, SEC).unwrap().1, !open);
+            d.demand(false, open);
+            d.gone(a, false, true, true, SEC);
+            assert_eq!(d.next(&mem, SEC).unwrap(), (a, open, false));
+        }
+        // Пир ответил, пока правило менялось: способ, выбранный по старому правилу, по новому значит другое.
+        d.all.clear();
+        d.open = false;
+        d.add([a]);
+        assert_eq!((call(&mut d, true), d.next(&mem, SEC).unwrap().1), (Some((false, false)), true));
+        d.demand(false, true);
+        d.gone(a, true, false, true, SEC);
+        assert_eq!(d.next(&mem, 100 * SEC).unwrap(), (a, true, false), "снова сначала без шифра");
+        d.demand(true, true);
+        d.gone(a, false, true, true, SEC);
+        assert_eq!(d.next(&mem, SEC).unwrap(), (a, false, false), "только шифрованные");
     }
 
     #[test]

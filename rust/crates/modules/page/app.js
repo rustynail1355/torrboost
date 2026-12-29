@@ -6,7 +6,7 @@ function keep(k,v){try{localStorage.setItem('ts.'+k,JSON.stringify(v))}catch(e){
 var UA=navigator.userAgent,ANDROID=/Android/.test(UA);
 
 /* Что видно сейчас. list — раздачи целиком, live — их скорости, conf — настройки сервера, edit — несохранённые правки. */
-var S={list:null,live:{},cache:null,mem:0,down:0,off:false,conf:null,mods:[],modsOk:false,langs:[],edit:{},bad:{},
+var S={chk:null,list:null,live:{},cache:null,mem:0,down:0,off:false,conf:null,mods:[],modsOk:false,langs:[],edit:{},bad:{},
 open:'',set:false,q:'',fq:'',cat:'',season:{},allf:false,hint:{},hints:load('hints',false),grp:load('grp',{modules:true}),
 offer:false,pw:false,pu:'admin',pp:'',more:false,an:'',ap:'',ac:'',seen:[],found:null,busy:'',ren:false,sure:'',tracks:{},test:{},net:'',mres:[],kept:false,ask:null,lines:'',src:'',fsort:'',fmax:60,tz:[],tzf:{},tzr:{},waf:null,wafe:{},map:false,mapd:null,mapt:0,ver:''};
 var LS={lang:load('lang',/^(ru|uk|be)/.test(navigator.language)?'ru':'en'),theme:load('theme',load('dark',false)?'dark':''),posters:load('posters',false),sort:load('sort',''),player:load('player',ANDROID?'android':'')};
@@ -148,6 +148,10 @@ return '<div class="s x"><div>'+L.cert+'</div>'+hb(k)+'<span class="v">'+(own?L.
 '<div class="row"><a class="b" href="https://'+esc(location.hostname+':'+s.port)+'/">'+L.certopen+'</a><a class="b" href="/ssl/cert">'+L.certget+'</a>'+(s.cert_from_flags||s.read_only?'':b('ssl:file',L.certput)+(own?b('ssl:regenerate',S.sure==='ssl'?L.certsure:L.certnew):b('ssl:selfsigned',L.certback)))+'</div>'+ht(k,L.certh)+'</div>'}
 function mset(m,s){var k=m.id+'.'+s.key,t=text(k),a=' data-ms="'+esc(m.id)+'" data-k="'+esc(s.key)+'" data-t="'+esc(s.type)+'" id="ms-'+esc(k.replace(/[^a-z0-9]/gi,'-'))+'" aria-label="'+esc(t[0])+'"',ro=s.edit===false?' disabled':'';
 return '<div class="s'+(s.type==='bool'?'':' x')+'"><div>'+esc(t[0])+'</div>'+hb(k)+(s.type==='bool'?'<input type="checkbox"'+a+ro+(s.value?' checked':'')+'>':'<input'+a+ro+(s.type==='secret'?' type="password" autocomplete="new-password" placeholder="'+(s.set?L.isset:L.unset)+'"':s.type==='int'?' inputmode="numeric" value="'+esc(s.value)+'"':' value="'+esc([].concat(s.value==null?'':s.value).join(', '))+'" placeholder="'+L.unset+'"')+'>')+(s.changed&&s.type!=='secret'&&!ro?b('mdef:'+k,L.back,'z'):'')+ht(k,t[1]+' '+L.infile+': ['+m.id+'] '+s.key)+'</div>'}
+/* итог кнопки «Проверить»: слова здесь, коды и числа — от сервера */
+function checks(){if(!S.chk)return '';if(S.chk===1)return '<p class="h" role="status">'+L.checking+'</p>';
+return '<div role="status">'+S.chk.map(function(c){var f=c.facts||{},t=(L.chk[c.code]||c.code)+(c.code==='router_open'&&f.outer!==f.port?' '+L.chk.router_outer:'');
+return '<div class="ck '+esc(c.state)+'"><b>'+esc(L.chkn[c.id]||c.id)+'</b> <em>'+esc(L['chk'+c.state])+'</em><p>'+esc(t.replace(/\{(\w+)\}/g,function(m,k){return /^(free|need|size)$/.test(k)?size(f[k])||'0':f[k]}))+'</p></div>'}).join('')+'</div>'}
 function groups(){var h='',q=S.q.trim(),g={},order=[];
 h+=sec('modules',L.modules,S.mods.filter(function(m){return !q||hit(m.id,L.m[m.id]||m.title||'')}).map(mrow).join('')+(!q&&S.mods.some(oddMod)?b('reset:modules',L.resetb,'z'):''),q||S.grp.modules);
 ((S.conf||{}).items||[]).forEach(function(it){var s=it.key.split('.')[0];if(!g[s]){g[s]=[];order.push(s)}if(!q||hit(it.key,L.g[s]||'',text(it.key)))g[s].push(it)});
@@ -157,6 +161,7 @@ h+=sec('page',L.page,pr('lang',L.lang,L.langh,'<select id="lang" aria-label="'+L
 pr('dark',L.theme,L.local,'<select id="dark" aria-label="'+L.theme+'">'+opts([['',L.light],['dark',L.dark],['auto',L.auto]],LS.theme)+'</select>',1)+
 pr('posters',L.posters,L.postersh+' '+L.local,'<input type="checkbox" id="posters" aria-label="'+L.posters+'"'+(LS.posters?' checked':'')+'>')+
 pr('player',L.player,L.playerh+' '+L.local,'<select id="pl" aria-label="'+L.player+'">'+opts([['',L.no]].concat(Object.keys(PLAYERS).map(function(k){return [k,k==='android'?L.app:PLAYERS[k]]})),LS.player)+'</select>',1),q||S.grp.page);
+h+=sec('check',L.checkt,!q||hit(L.checkt,L.check)?'<div class="s x"><div>'+L.checkt+'</div>'+hb('p.check')+b('check',L.check,'k')+ht('p.check',L.checkh)+'</div>'+checks():'',q||S.grp.check||S.chk);
 h+=sec('test',L.speedt,!q||hit(L.speedt,L.net)?'<div class="s x"><div>'+L.net+(S.net?'<em>'+S.net+'</em>':'')+'</div>'+hb('p.net')+b('net',L.test,'k')+ht('p.net',L.neth)+'</div>':'',q||S.grp.test);
 h+=sec('danger',L.danger,!q||hit(L.stop,L.wipe,L.danger,L.reset)?'<div class="s x"><div>'+L.reset+'</div>'+hb('p.reset')+b('reset:all',L.reset,'k')+ht('p.reset',L.reseth+' '+L.kept)+'</div><div class="s x"><div>'+L.wipe+'</div>'+hb('p.wipe')+b('wipe',S.sure==='wipe'?L.sure:L.wipe,'d k')+ht('p.wipe',L.wipeh)+'</div><div class="s x"><div>'+L.stop+'</div>'+hb('p.stop')+b('stop',S.sure==='stop'?L.sure:L.stop,'d k')+ht('p.stop',L.stoph)+'</div>':'',q||S.grp.danger);
 return h||'<p class="h">'+L.none+'</p>'}
@@ -425,6 +430,7 @@ ssl:function(a){if(a!=='file')return a==='regenerate'&&!ask('ssl')?0:ssl(a,{});v
 i.onchange=function(){Promise.all([].map.call(i.files,function(f){return f.text()})).then(function(l){var f=new FormData();l.forEach(function(t){if(/PRIVATE KEY/.test(t))f.set('key',new Blob([t]));if(/BEGIN CERT/.test(t))f.set('cert',new Blob([t]))});if(!f.has('key')||!f.has('cert'))throw new Error(L.certtwo);ssl('upload',f)}).catch(fail)};i.click()},
 weboff:function(){S.sure='';mset2('web',false)},
 undo:function(){clean();draw()},def:function(k){put1(k,usual(byKey(k)));draw()},reset:reset,
+check:function(){if(S.chk===1)return;S.chk=1;draw();api('/check',{}).then(function(d){S.chk=d.checks||[]},function(e){S.chk=null;fail(e)}).then(draw)},
 notest:function(){S.sure='';draw()},
 pwon:function(){S.pw=true;draw();$('#pp').focus()},pwno:function(){S.pw=false;S.pp='';draw()},pwlater:function(){S.offer=false;draw();api('/password',{decline:true}).catch(fail)},
 test:function(){var h=S.open;if(S.test[h]===1||!ask('test'))return;S.test[h]=1;draw();

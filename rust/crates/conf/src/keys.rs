@@ -349,6 +349,7 @@ pub static KEYS: &[Key] = {
         key("peers.ipv6", "no", Yes, Field::Yes("EnableIPv6"), Engine),
         key("peers.encrypt", "no", Yes, Field::Yes("ForceEncrypt"), Engine),
         key("peers.encrypt_incoming", "no", Yes, NO, Engine),
+        key("peers.plain_first", "yes", Yes, NO, Engine),
         //
         key("trackers.mode", "add", Choice(&["add", "replace", "remove", "keep"]), Field::Mode, Engine),
         key("trackers.list", "auto", Line(tracker_list), Field::List, Engine),

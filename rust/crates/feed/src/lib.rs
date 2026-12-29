@@ -2,7 +2,7 @@
 //!
 //! Файл приходит от чужих людей, а эти программы умеют открывать адреса, которые в нём записаны (списки
 //! HLS и DASH). Поэтому читают они не с порта сервера, а с временного: тот открыт только этому
-//! компьютеру, на случайном адресе, знает один файл и закрывается вместе с работой. Прочие адреса http
+//! компьютеру, на случайном адресе, знает только названные файлы и закрывается вместе с работой. Прочие адреса http
 //! программа просит через «прокси», а это тот же порт, и он их не отдаёт; остальное, кроме самого tcp,
 //! запрещает `-protocol_whitelist`.
 
@@ -26,7 +26,15 @@ pub type Key = (Hash, usize);
 /// Пока возвращает `Ok`, ответ ждут.
 pub type Go<'a> = dyn FnMut() -> Result<(), &'static str> + 'a;
 
-/// Временный порт, который отдаёт один файл раздачи.
+/// Файл для программы.
+pub struct Part {
+    pub key: Key,
+    pub len: u64,
+    /// Сколько байт с начала не отдавать: для программы файл начинается с этого места.
+    pub skip: u64,
+}
+
+/// Временный порт, который отдаёт только названные файлы раздачи, обычно один.
 pub struct Web {
     server: Option<Server>,
     ip: Ipv4Addr,
@@ -34,7 +42,11 @@ pub struct Web {
 }
 
 impl Web {
-    pub fn start(core: Arc<dyn Core>, (hash, file): Key, len: u64) -> io::Result<Web> {
+    pub fn start(core: Arc<dyn Core>, key: Key, len: u64) -> io::Result<Web> {
+        Web::with(core, vec![Part { key, len, skip: 0 }])
+    }
+
+    pub fn with(core: Arc<dyn Core>, files: Vec<Part>) -> io::Result<Web> {
         let mut b = [0; 19];
         ts_sys::random(&mut b);
         // Вся сеть 127.* — этот же компьютер. На 127.0.0.1 живёт сам сервер, поэтому адрес другой.
@@ -42,10 +54,11 @@ impl Web {
         let path = b[..16].iter().fold("/".to_string(), |s, x| s + &format!("{x:02x}"));
         let want = path.clone();
         let answer = move |r: &mut Request| {
-            if r.path != want {
+            let Some(p) = files.iter().enumerate().find(|(i, _)| r.path == name(&want, *i)).map(|(_, p)| p) else {
                 return Response::new(404);
-            }
-            let open = |at| core.reader(hash, file).map(|r| Box::new(Film { r, at }) as Box<dyn Source>);
+            };
+            let open = |at| core.reader(p.key.0, p.key.1).map(|r| Box::new(Film { r, at: at + p.skip }) as Box<dyn Source>);
+            let len = p.len.saturating_sub(p.skip);
             // Программа, которую не читают, стоит и сама не читает: рвать её соединение нельзя.
             let resp = Response::new(200).with("Content-Type", "application/octet-stream").patient();
             content(r, resp, &Meta { len, etag: String::new(), modified: 0 }, open).unwrap_or_else(|_| Response::new(503))
@@ -65,13 +78,23 @@ impl Web {
 
     /// Адрес файла. Он целиком наш: ни ключом, ни именем файла программа его не сочтёт.
     pub fn url(&self) -> String {
-        self.site() + &self.path
+        self.url_of(0)
+    }
+
+    /// Адрес файла с этим местом в списке.
+    pub fn url_of(&self, i: usize) -> String {
+        self.site() + &name(&self.path, i)
     }
 
     /// Закрывает программе остальные адреса http.
     pub fn fence(&self, c: &mut Command) {
         c.env("http_proxy", self.site()).env("no_proxy", self.ip.to_string());
     }
+}
+
+/// Первый файл — под самим случайным именем, остальные — под ним.
+fn name(path: &str, i: usize) -> String {
+    if i == 0 { path.into() } else { format!("{path}/{i}") }
 }
 
 impl Drop for Web {

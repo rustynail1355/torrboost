@@ -4,7 +4,8 @@
 pub use socket2::Socket;
 use socket2::{Domain, Protocol, Type};
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::time::Duration;
 
 #[cfg(unix)]
 #[path = "net/unix.rs"]
@@ -13,7 +14,7 @@ mod os;
 #[path = "net/windows.rs"]
 mod os;
 
-pub use os::{Poll, Udp};
+pub use os::{Poll, Udp, deaf, unheard};
 
 /// Столько пакетов забираем и отправляем за раз.
 pub const BATCH: usize = 64;
@@ -28,9 +29,43 @@ pub struct Event {
     pub write: bool,
 }
 
-/// Начинает соединение и не ждёт его: готовность придёт событием `write`.
-pub fn dial(to: SocketAddr) -> io::Result<Socket> {
+/// С какого своего адреса звонить на `to`, если для пиров назначен `ours`. `None` — выбирает система: адрес не назначен
+/// или он «любой». Ошибка — с назначенного туда не попасть: IPv4 и IPv6 друг друга не видят. Звонить тогда нельзя, иначе
+/// система взяла бы другую сеть.
+/// Назначен адрес самой машины (127.*, `::1`) — сеть этим не выбирают, только закрываются от входящих: с него звоним лишь
+/// самой машине, в интернет с него не выйти. И наоборот: до 127.* Windows с адреса карты не соединяет (ошибка 10049), а
+/// наружу такой звонок не выходит, поэтому его не привязываем.
+pub fn source(ours: Option<IpAddr>, to: IpAddr) -> io::Result<Option<IpAddr>> {
+    let Some(ours) = ours.map(|ip| ip.to_canonical()).filter(|ip| !ip.is_unspecified()) else { return Ok(None) };
+    let same = ours.is_ipv4() == to.is_ipv4();
+    if ours.is_loopback() || to.is_loopback() {
+        return Ok((same && ours.is_loopback() && to.is_loopback()).then_some(ours));
+    }
+    if same { Ok(Some(ours)) } else { Err(io::ErrorKind::AddrNotAvailable.into()) }
+}
+
+fn caller(to: SocketAddr, from: Option<IpAddr>) -> io::Result<Socket> {
     let s = Socket::new(Domain::for_address(to), Type::STREAM, Some(Protocol::TCP))?;
+    if let Some(ip) = from {
+        s.bind(&SocketAddr::new(ip, 0).into())?;
+    }
+    Ok(s)
+}
+
+/// Соединение с адреса, назначенного для пиров ([`source`]); ждёт его не дольше `wait`.
+pub fn connect(to: SocketAddr, ours: Option<IpAddr>, wait: Duration) -> io::Result<TcpStream> {
+    let from = source(ours, to.ip())?;
+    if from.is_none() {
+        return TcpStream::connect_timeout(&to, wait);
+    }
+    let s = caller(to, from)?;
+    s.connect_timeout(&to.into(), wait)?;
+    Ok(s.into())
+}
+
+/// Начинает соединение и не ждёт его: готовность придёт событием `write`. `ours` — адрес, назначенный для пиров ([`source`]).
+pub fn dial(to: SocketAddr, ours: Option<IpAddr>) -> io::Result<Socket> {
+    let s = caller(to, source(ours, to.ip())?)?;
     s.set_nonblocking(true)?;
     match s.connect(&to.into()) {
         Err(e) if !os::in_progress(&e) => Err(e),
@@ -125,7 +160,7 @@ mod tests {
         let port = udp.port();
         let mut p = Poll::new().unwrap();
         p.add(&l, 1, false);
-        let mut a = dial(SocketAddr::new(to, port)).unwrap();
+        let mut a = dial(SocketAddr::new(to, port), None).unwrap();
         p.add(&a, 2, true);
         wait(&mut p, 2, |e| e.write);
         assert!(a.take_error().unwrap().is_none());
@@ -146,9 +181,39 @@ mod tests {
     }
 
     #[test]
+    fn where_calls_come_from() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        // Назначенный адрес, кому звоним, с какого; «нельзя» — не звоним.
+        for (ours, to, from) in [
+            ("", "9.9.9.9", ""),
+            ("0.0.0.0", "9.9.9.9", ""),
+            ("0.0.0.0", "2001:db8::9", ""),
+            ("::", "9.9.9.9", ""),
+            ("::", "2001:db8::9", ""),
+            ("10.8.0.2", "9.9.9.9", "10.8.0.2"),
+            ("10.8.0.2", "192.168.1.5", "10.8.0.2"),
+            ("::ffff:10.8.0.2", "9.9.9.9", "10.8.0.2"),
+            ("10.8.0.2", "2001:db8::9", "нельзя"),
+            ("2001:db8::2", "2001:db8::9", "2001:db8::2"),
+            ("2001:db8::2", "9.9.9.9", "нельзя"),
+            ("127.0.0.2", "127.0.0.1", "127.0.0.2"),
+            ("127.0.0.2", "9.9.9.9", ""),
+            ("127.0.0.2", "2001:db8::9", ""),
+            ("127.0.0.2", "::1", ""),
+            ("::1", "9.9.9.9", ""),
+            ("10.8.0.2", "127.0.0.1", ""),
+            ("2001:db8::2", "127.0.0.1", ""),
+        ] {
+            let got = source((!ours.is_empty()).then(|| ip(ours)), ip(to));
+            let got = got.map_or("нельзя".into(), |ip| ip.map(|ip| ip.to_string()).unwrap_or_default());
+            assert_eq!(got, from, "{ours} -> {to}");
+        }
+    }
+
+    #[test]
     fn refused_connection() {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let Ok(a) = dial(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)) else { return };
+        let Ok(a) = dial(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port), None) else { return };
         let mut p = Poll::new().unwrap();
         p.add(&a, 5, true);
         wait(&mut p, 5, |_| true);

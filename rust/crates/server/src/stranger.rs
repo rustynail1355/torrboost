@@ -23,7 +23,9 @@ pub fn refuse(app: &App, r: &mut Request) -> Option<Response> {
         _ => false,
     };
     // Плейлист и сам отвечает только о раздачах, которые есть.
-    let open = open || r.method == "GET" && (search() || r.path == "/playlist" || under("/playlist").is_some() || known(under("/subs")));
+    let open = open
+        || r.method == "GET"
+            && (search() || r.path == "/playlist" || under("/playlist").is_some() || known(under("/subs")) || known(under("/audio")));
     (!open).then(|| app.gate().ask())
 }
 

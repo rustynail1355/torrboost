@@ -1,4 +1,4 @@
-//! Качалка: один поток на всю сеть и по одному потоку диска на раздачу; имена и HTTP-трекеры ждут временные потоки. Снаружи видны три
+//! Качалка: один поток на всю сеть, один на шифр пиров, если такие есть, и по одному потоку диска на раздачу; имена и HTTP-трекеры ждут временные потоки. Снаружи видны три
 //! функции: `start` запускает её, `link` разбирает ссылку, `torrent_file` — присланный файл. Остальное — [`ts_contract::Engine`].
 
 pub(crate) use ts_sys::log;
@@ -19,6 +19,7 @@ fn vital(stack: usize, f: impl FnOnce() + Send + 'static) -> std::io::Result<std
 mod answers;
 mod api;
 mod blocked;
+mod cipher;
 mod dial;
 mod disk;
 mod find;
@@ -28,6 +29,7 @@ mod list;
 mod lpd;
 mod memory;
 mod mse;
+mod natpmp;
 mod net;
 mod nodes;
 mod pace;
@@ -48,4 +50,5 @@ mod utp;
 mod tests;
 
 pub use api::{refusal, start, torrent_file};
+pub use find::home;
 pub use link::link;

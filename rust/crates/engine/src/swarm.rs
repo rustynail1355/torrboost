@@ -78,6 +78,13 @@ impl Disk {
     }
 }
 
+/// Столько пир молчит в ответ на просьбы — проверяем, жива ли дорога к нему; столько ждём подтверждения. Вместе 20 с.
+const QUIET: u64 = if cfg!(test) { SEC } else { 5 * SEC };
+const NO_ROAD: u64 = if cfg!(test) { 3 * SEC } else { 15 * SEC };
+
+/// Связь пропала со всеми — столько перезваниваем часто, даже если у плеера есть запас: роутер за это время включается.
+const CUT: u64 = 180 * SEC;
+
 /// Подключено меньше — ищем новых настойчивее. На живых раздачах 27.12 фильм вставал при 2–5 пирах, а с десятью
 /// качающими шёл.
 const FEW_PEERS: usize = 10;
@@ -133,6 +140,8 @@ pub struct Swarm {
     keep_ends: u64,
     watch: HashMap<u64, Watch>,
     rush: dial::Rush,
+    /// Когда пропала связь со всеми пирами; 0 — кто-то есть.
+    cut: u64,
     /// Скольких ждём сверх очереди звонков.
     late: usize,
     hedged: Waits,
@@ -175,7 +184,8 @@ impl Swarm {
         if let Some(Err(e)) = sh.dir.as_ref().map(std::fs::create_dir_all) {
             crate::log!("папка кэша: {e}");
         }
-        let mut dialer = Dialer { v6: w.set.ipv6, encrypt: w.set.encrypt, blocked: w.blocked.clone(), ..Dialer::default() };
+        let mut dialer =
+            Dialer { v6: w.set.ipv6, encrypt: w.set.encrypt, open: w.set.plain_first, blocked: w.blocked.clone(), ..Dialer::default() };
         dialer.add(peers);
         let known = !sh.info.is_empty();
         let cx = Core {
@@ -187,6 +197,7 @@ impl Swarm {
             dht: w.set.dht,
             nodes: vec![],
             encrypt: w.set.encrypt,
+            cipher: w.cipher.clone(),
             found: vec![],
             meta: (!known).then(Vec::new),
             pick: Pick::new(sh.count(), sh.piece_len as usize, sh.total),
@@ -229,6 +240,7 @@ impl Swarm {
             keep_ends: 0,
             watch: HashMap::new(),
             rush: dial::Rush::default(),
+            cut: 0,
             late: 0,
             hedged: Waits::default(),
             crawl: Crawl::default(),
@@ -353,8 +365,9 @@ impl Swarm {
         self.dialer.all.values_mut().for_each(|c| *c = dial::Cand::default()); // прежние неудачи ничего не значат
     }
 
-    /// Сменилось «только шифрованные». Включили — открытые соединения закрываем, и тем же адресам звоним заново.
-    pub fn demand(&mut self, encrypt: bool) {
+    /// Сменилось «только шифрованные» или порядок звонков. Включили первое — открытые соединения закрываем, и тем же
+    /// адресам звоним заново.
+    pub fn demand(&mut self, encrypt: bool, open: bool) {
         self.cx.encrypt = encrypt;
         for p in self.peers.iter_mut().flatten().filter(|p| encrypt && !p.encrypted()) {
             (p.dead, p.quiet) = (true, true);
@@ -362,7 +375,7 @@ impl Swarm {
                 *c = dial::Cand::default();
             }
         }
-        self.dialer.demand(encrypt);
+        self.dialer.demand(encrypt, open);
     }
 
     /// uTP выключили: его пакетов больше не слушаем.
@@ -436,17 +449,23 @@ impl Swarm {
         for i in 0..self.peers.len() {
             let Some(p) = self.peers[i].as_ref().filter(|p| p.fresh && !p.dead) else { continue };
             let (ip, id) = (p.ip(), p.id);
-            if self.peers.iter().flatten().any(|q| q.seated && !q.dead && q.ip() == ip && q.id == id) {
-                if let Some(p) = self.peers[i].as_mut() {
-                    p.dead = true; // этот же пир уже с нами
-                }
-                continue;
-            }
-            if self.holds() || self.seats.crowded(&self.peers, i) {
+            let same = |q: &Option<Peer>| q.as_ref().is_some_and(|q| q.seated && !q.dead && q.ip() == ip && q.id == id);
+            let old = self.peers.iter().position(same);
+            // Этот же пир уже с нами. Прежнее соединение не подтверждает отправленного — верим новому, иначе прежнему.
+            // Одиночное молчание по uTP не проверяем, поэтому там хватает и того, что отправленное не подтверждено.
+            let stuck = |q: &Peer| match q.via {
+                Via::Utp(c) => w.utp.unanswered(c, w.now) > QUIET,
+                _ => q.probed != 0 && w.now - q.probed > QUIET && silence(q, w).is_some_and(|s| s > QUIET),
+            };
+            let known = old.and_then(|k| self.peers[k].as_ref()).is_some_and(|q| !stuck(q));
+            if known || self.holds() || self.seats.crowded(&self.peers, i) {
                 if let Some(p) = self.peers[i].as_mut() {
                     p.dead = true;
                 }
                 continue;
+            }
+            if let Some(q) = old.and_then(|k| self.peers[k].as_mut()) {
+                q.dead = true;
             }
             let limit = self.limit(w);
             self.seats.admit(i, &mut self.peers, &self.cx.pick, &mut w.mem, limit, w.now);
@@ -458,9 +477,9 @@ impl Swarm {
             match o {
                 Out::Checked(c) => self.checked(c, w),
                 Out::Read(q, data) => self.answer(q, data),
-                Out::Duration(at, secs) => {
-                    if let (Some(f), Some(secs)) = (self.film.as_mut().filter(|f| f.file.0 == at), secs) {
-                        f.lasts(secs);
+                Out::Duration(at, head) => {
+                    if let (Some(f), Some(head)) = (self.film.as_mut().filter(|f| f.look == at), head) {
+                        f.found(head);
                     }
                 }
                 Out::Failed(p, e) => {
@@ -671,7 +690,12 @@ impl Swarm {
         self.cx.pick.expire(w.now);
         // кто не дозвонился или не поздоровался вовремя; кому давно ничего не говорили
         let patience = self.dialer.patience(self.late, &w.mem, w.now);
-        let alone = Seats::taken(&self.peers) == 0 && self.awaited();
+        let nobody = Seats::taken(&self.peers) == 0;
+        if !nobody || !self.busy() {
+            self.cut = 0;
+        }
+        // Связь пропала — не ждём, пока у плеера кончится запас.
+        let alone = nobody && (self.awaited() || self.cut != 0 && w.now - self.cut < CUT);
         // Звать больше некого, а по TCP уже отказали: ответа по uTP ждём не 15 с, а до повтора.
         let hasty = alone && w.set.tcp && !self.dialer.next_ready(&w.mem, w.now);
         let tcp = |p: &&Peer| hasty && p.call && !p.dead && matches!(p.via, Via::Tcp(_));
@@ -689,6 +713,7 @@ impl Swarm {
             }
             p.ask_again(&mut self.cx);
         }
+        self.check_road(w);
         self.dialer.add(self.search.found.drain(..));
         for a in self.cx.nodes.drain(..) {
             self.search.hint(ts_sys::net::plain(a), &mut w.mail);
@@ -710,6 +735,40 @@ impl Swarm {
                 if p.speed.per_sec(w.now).is_some_and(|v| v * BLOCK as f64 >= self.seats.lim.good_speed) {
                     w.mem.mark_good(p.ip(), p.listens());
                 }
+            }
+        }
+    }
+
+    /// Просим, а в ответ тишина: то ли пир занят, то ли перезапустился роутер или VPN и старое соединение ведёт в никуда.
+    /// Сам TCP понял бы это минут через пятнадцать. Живых не рвём, сколько бы ни молчали (№10, №58): шлём пустое сообщение,
+    /// его подтвердит система на той стороне. Уходят только те, от кого и подтверждений нет.
+    /// По uTP подтверждает сама программа: замерла она на полминуты — и подтверждать некому, хотя дорога цела. Поэтому
+    /// такого пира проверяем, только пока молчат все сразу: это и есть обрыв.
+    fn check_road(&mut self, w: &Wire) {
+        let now = self.cx.now;
+        let old = |p: &Peer| now - p.heard > QUIET;
+        let here = || self.peers.iter().flatten().filter(|p| p.seated && !p.dead);
+        // Молчат все — проверяем и тех, кого не просили: они не дают качать, а дорога у всех одна.
+        let hush = here().all(old);
+        let all = hush && here().any(|p| !p.queue.is_empty());
+        for p in self.peers.iter_mut().flatten().filter(|p| p.seated && !p.dead) {
+            if !hush && matches!(p.via, Via::Utp(_)) {
+                p.probed = 0;
+                continue;
+            }
+            if p.probed == 0 {
+                if !old(p) || !all && p.queue.is_empty() {
+                    continue;
+                }
+                p.probed = now;
+            }
+            let silence = silence(p, w);
+            if silence.is_some_and(|s| s < now - p.probed) {
+                p.probed = 0; // подтвердил уже после начала проверки: жив
+            } else if silence.is_some() && now - p.probed >= NO_ROAD {
+                (p.dead, p.lost) = (true, true);
+            } else if now - p.said > QUIET {
+                p.say(&[0; 4]);
             }
         }
     }
@@ -793,6 +852,7 @@ impl Swarm {
     /// `alone` — не подключён никто, а человек ждёт.
     fn call(&mut self, alone: bool, w: &mut Wire) {
         let proxy = w.proxy.clone().filter(|p| p.for_peers());
+        self.dialer.ours = w.ours().filter(|_| proxy.is_none());
         // Через прокси молчит он сам, а не пир: лишние соединения ему только мешают.
         let rush = self.rush.on(self.busy(), w.now) && proxy.is_none();
         let (mut busy, late) = dial::calling(&self.peers, rush, w.now);
@@ -829,11 +889,15 @@ impl Swarm {
             let mut any = false;
             let knock = proxy.as_ref().map(|p| Knock::new(p, To::Ip(addr)));
             let unfit = matches!(knock, Some(None)); // такой адрес этому прокси не назвать
-            if w.set.tcp
-                && !(only_utp && w.set.utp)
-                && !unfit
-                && let Ok(s) = ts_sys::net::dial(gate.flatten().unwrap_or(addr))
-            {
+            let call = || ts_sys::net::dial(gate.flatten().unwrap_or(addr), self.dialer.ours);
+            let tcp = (w.set.tcp && !(only_utp && w.set.utp) && !unfit).then(call);
+            // Назначенного адреса сейчас нет: пир ни при чём, и по uTP с него тоже не уйти.
+            if self.dialer.ours.is_some() && matches!(&tcp, Some(Err(e)) if e.kind() == io::ErrorKind::AddrNotAvailable) {
+                self.dialer.later(addr, w.now);
+                w.no_address();
+                break;
+            }
+            if let Some(Ok(s)) = tcp {
                 let i = self.place(Peer::calling(Via::Tcp(s), addr, self.words(), w.now, plain, knock.flatten()));
                 if let Some(Peer { via: Via::Tcp(s), .. }) = &self.peers[i] {
                     w.poll.add(s, tag(self.slot, i), true);
@@ -1025,10 +1089,10 @@ impl Swarm {
             Some(f) if f.file == file => f,
             f => f.insert(Film::new(file)),
         };
-        let head = pace::HEAD.min(file.1 - file.0);
-        if !f.asked && (file.0 / sh.piece_len..(file.0 + head).div_ceil(sh.piece_len)).all(|i| sh.is_done(i as usize)) {
+        let head = pace::HEAD.min(file.1 - f.look);
+        if !f.asked && (f.look / sh.piece_len..(f.look + head).div_ceil(sh.piece_len)).all(|i| sh.is_done(i as usize)) {
             f.asked = true;
-            let _ = self.disk.tx.send(Job::Duration(file.0, head as usize));
+            let _ = self.disk.tx.send(Job::Duration(f.look, head as usize));
         }
         f.read(sh.given.load(Relaxed), now);
         if players().any(|p| p.waits().is_some()) {
@@ -1131,7 +1195,9 @@ impl Swarm {
 
     fn gone(&mut self, p: Peer, w: &mut Wire) {
         let (tcp, no_utp) = (matches!(p.via, Via::Tcp(_)), !w.set.utp && matches!(p.via, Via::Utp(_))); // выключили на ходу
-        let no_proxy = p.no_proxy();
+        let (no_proxy, listens) = (p.no_proxy(), p.listens());
+        // У uTP свой срок, и он мог выйти раньше нашего.
+        let lost = p.lost || matches!(p.via, Via::Utp(c) if w.utp.unanswered(c, w.now) > QUIET);
         // Раньше остального: что бы ни случилось дальше, соединение без хозяина не останется.
         w.hang_up(p.via);
         let other = self.peers.iter().flatten().any(|q| q.call && !q.dead && q.addr == p.addr);
@@ -1145,7 +1211,20 @@ impl Swarm {
         } else if p.call && !p.quiet && !other {
             // Не дождались рукопожатия мы сами — это не отказ.
             let refused = matches!(p.stage, Stage::Crypt(..) | Stage::Hello(_)) && w.now - p.born < self.seats.lim.handshake.min(6 * SEC);
+            // Промолчал в ответ на открытое приветствие: его мог съесть провайдер. Прежде чем отступить, пробуем с шифром.
+            let refused = refused || p.plain && matches!(p.stage, Stage::Hello(_)) && self.dialer.untried(&p.addr);
             self.dialer.gone(p.addr, p.reached, refused, w.set.utp && tcp, w.now);
+        }
+        if lost && p.seated && !p.quiet && !other {
+            if listens != 0 {
+                let a = SocketAddr::new(p.addr.ip(), listens); // звонил он сам — теперь позвоним мы
+                self.dialer.add([a]);
+                self.dialer.at_once(a, w.now);
+            }
+            if self.cut == 0 && self.busy() && Seats::taken(&self.peers) == 0 {
+                self.cut = w.now;
+                crate::log!("раздача {}: связь с пирами пропала, звоним заново", self.tor.hash);
+            }
         }
         for r in p.queue {
             self.cx.refund += 1;
@@ -1337,6 +1416,14 @@ impl Swarm {
         }
         self.disk.stop();
         self.cx.sh.empty();
+    }
+}
+
+/// Сколько пир не подтверждает отправленное; `None` — система этого не говорит.
+fn silence(p: &Peer, w: &Wire) -> Option<u64> {
+    match &p.via {
+        Via::Tcp(s) => ts_sys::net::unheard(s).map(|d| d.as_micros() as u64),
+        Via::Utp(c) => Some(w.utp.unheard(*c, w.now)),
     }
 }
 

@@ -35,6 +35,8 @@ pub struct Values {
     usual_preload: bool,
     /// Прокси вписан с ошибкой: выходить в сеть напрямую нельзя.
     lost_proxy: bool,
+    /// Адрес для пиров вписан с ошибкой: какой имели в виду, неизвестно, а качать мимо него нельзя.
+    lost_listen: bool,
     /// Тот же набор для `/settings`.
     pub old: Old,
 }
@@ -142,7 +144,17 @@ impl Values {
                 && flags.get(i).is_none_or(|f| f.is_none())
                 && matches!((&vals[i], usual(i)), (Val::Num(a), Val::Num(b)) if *a == b)
         });
-        Values { usual_preload, dir: dir.into(), vals, rules: conf.rules.clone(), modules, sets, lost_proxy, old: all }
+        Values {
+            usual_preload,
+            dir: dir.into(),
+            vals,
+            rules: conf.rules.clone(),
+            modules,
+            sets,
+            lost_proxy,
+            lost_listen: bad("network.listen") && find("network.listen").and_then(|i| conf.set[i].as_ref()).is_some_and(|l| l.lost),
+            old: all,
+        }
     }
 
     /// Ключи запуска для модулей: они главнее файла.
@@ -208,6 +220,11 @@ impl Values {
         self.sets.get(id).cloned().unwrap_or_default()
     }
 
+    /// Качалку запускать нельзя: в `[network] listen` ошибка, и она слушала бы все адреса.
+    pub fn lost_listen(&self) -> bool {
+        self.lost_listen
+    }
+
     /// Настройки качалки. `own_port` ставит тот, кто открывает порт.
     pub fn engine(&self) -> api::Settings {
         let (n, y, t) = (|k: &str| self.num(k), |k: &str| self.yes(k), |k: &str| self.time(k));
@@ -247,6 +264,7 @@ impl Values {
             upnp: y("peers.upnp"),
             encrypt: y("peers.encrypt"),
             encrypt_incoming: y("peers.encrypt_incoming"),
+            plain_first: y("peers.plain_first"),
             trackers: match self.text("trackers.mode") {
                 "add" => api::Trackers::Add,
                 "remove" => api::Trackers::Remove,

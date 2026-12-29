@@ -127,7 +127,7 @@ mod tests {
         let mut probe = Probe::read(probe.as_bytes(), 2_656_763).unwrap();
         probe.duration = line.duration();
         let texts = probe.tracks.iter().filter(|t| t.is_text()).map(|t| (t.clone(), Arc::default())).collect();
-        Plan { key: (Hash([1; 20]), 1), len: 1, conf, audio: probe.audio(0).cloned(), probe, line, texts }
+        Plan { key: (Hash([1; 20]), 1), len: 1, conf, audio: probe.audio(0).cloned(), voice: None, probe, line, texts }
     }
 
     #[test]

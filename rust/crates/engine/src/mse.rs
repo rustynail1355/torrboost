@@ -33,8 +33,17 @@ impl Rc4 {
         r
     }
 
-    #[inline]
     pub fn apply(&mut self, d: &mut [u8]) {
+        self.run(d, |b, k| b ^ k);
+    }
+
+    /// Сама гамма: с чем складывать следующие данные.
+    pub fn fill(&mut self, d: &mut [u8]) {
+        self.run(d, |_, k| k);
+    }
+
+    #[inline(always)]
+    fn run(&mut self, d: &mut [u8], f: impl Fn(u8, u8) -> u8) {
         let (mut i, mut j) = (self.i, self.j);
         let s = &mut self.s;
         for b in d {
@@ -44,7 +53,7 @@ impl Rc4 {
             let y = s[j as usize];
             s[i as usize] = y;
             s[j as usize] = x;
-            *b ^= s[(x.wrapping_add(y) as u8) as usize] as u8;
+            *b = f(*b, s[(x.wrapping_add(y) as u8) as usize] as u8);
         }
         self.i = i;
         self.j = j;

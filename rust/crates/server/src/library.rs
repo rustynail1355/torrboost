@@ -8,10 +8,11 @@ use crate::{links, torrs};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ts_contract::{Chunk, Engine, Error, Hash, Phase, ReadOptions, Reader, Result, Source, Stats, Torrent};
-use ts_store::{Item, Store};
+use ts_store::{Item, Recent, Store};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Card {
@@ -65,6 +66,8 @@ struct Known {
     trackers: Vec<String>,
     /// Записать в базу, как только придёт описание.
     save: bool,
+    /// Описание уже отложено на следующий раз, см. `remember`.
+    noted: bool,
     /// Сколько раз качалка закрыла её сама, из-за сбоя.
     falls: u32,
     /// Запись не удалась: раньше этого времени не повторять.
@@ -113,16 +116,45 @@ impl Live {
     }
 }
 
+/// Столько читатель может не брать данных, и это ещё просмотр: у плеера бывает большой запас. Дольше — пауза или
+/// раздача, из которой ничего не приходит.
+const PLAYING: Duration = Duration::from_secs(600);
+
+/// Кто сейчас читает файлы раздач и когда каждый получил последние данные.
+#[derive(Default)]
+struct Viewers {
+    last: Mutex<HashMap<u64, Instant>>,
+    next: AtomicU64,
+}
+
 /// Читатель, по которому видно, что раздачу смотрят.
-struct Watched(Box<dyn Reader>, #[allow(dead_code)] Arc<()>);
+struct Watched {
+    r: Box<dyn Reader>,
+    _live: Arc<()>,
+    all: Arc<Viewers>,
+    id: u64,
+    /// Что записано в `all`: чаще раза в секунду туда не ходим.
+    told: Instant,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        lock(&self.all.last).remove(&self.id);
+    }
+}
 
 impl Reader for Watched {
     fn size(&self) -> u64 {
-        self.0.size()
+        self.r.size()
     }
 
     fn next(&mut self, at: u64, max: usize, wait: Duration) -> Result<Option<Chunk>> {
-        self.0.next(at, max, wait)
+        let c = self.r.next(at, max, wait)?;
+        if c.is_some() && self.told.elapsed() >= Duration::from_secs(1) {
+            self.told = Instant::now();
+            lock(&self.all.last).insert(self.id, self.told);
+        }
+        Ok(c)
     }
 }
 
@@ -135,17 +167,35 @@ pub struct Library {
     live: Mutex<HashMap<Hash, Live>>,
     cards: Mutex<HashMap<Hash, Known>>,
     store: Store,
+    /// Описания раздач, которых в списке нет.
+    recent: Recent,
+    /// Держит тот, кто пишет в `recent` или стирает из неё. Под замком `live` не берут: запись на диск задержала бы плеер.
+    noting: Mutex<()>,
     /// Порт сервера: трекеров на нём у раздач не бывает.
     own_port: u16,
     /// Когда в журнал писали, что раздача из базы не открылась.
     failed: Mutex<Option<Instant>>,
+    viewers: Arc<Viewers>,
 }
 
 impl Library {
     pub fn new(engine: Option<Arc<dyn Engine>>, conf: Arc<ts_conf::Config>, dir: &Path, own_port: u16) -> Library {
-        let (store, notes) = Store::open(&dir.join("torrents"), conf.now().yes("server.read_only"));
+        let read_only = conf.now().yes("server.read_only");
+        let (store, notes) = Store::open(&dir.join("torrents"), read_only);
+        let recent = Recent::new(&dir.join("recent"), read_only);
         notes.iter().for_each(|n| crate::log!("{n}"));
-        Library { engine, conf, live: Mutex::default(), cards: Mutex::default(), store, own_port, failed: Mutex::default() }
+        Library {
+            engine,
+            conf,
+            live: Mutex::default(),
+            cards: Mutex::default(),
+            store,
+            recent,
+            noting: Mutex::default(),
+            own_port,
+            failed: Mutex::default(),
+            viewers: Arc::default(),
+        }
     }
 
     /// Через сколько закрывать раздачу, которую никто не смотрит.
@@ -202,11 +252,43 @@ impl Library {
         let old = stored.as_deref().map(Card::from).unwrap_or_default();
         let timestamp = if save || stored.is_none() { unix() } else { old.timestamp };
         self.launch(live, src, Card { timestamp, ..card.or(old) }, save)?;
+        if let Some(i) = &stored {
+            self.rename(hash, i);
+        }
         Ok(self.persist(hash))
     }
 
+    /// Описание раздачи, которую уже открывали.
+    fn recall(&self, hash: Hash) -> Option<Vec<u8>> {
+        let file = self.recent.get(hash)?;
+        let info = ts_engine::torrent_file(&file).ok().filter(|s| s.hash == hash).map(|s| s.info);
+        if info.is_none() {
+            let _ = self.recent.remove(hash); // испорчено: пиры дадут новое
+        }
+        info
+    }
+
+    /// Откладывает описания открытых раздач, которых в списке нет: Lampa сама ничего не записывает, и второй раз фильм
+    /// ждал бы описания от пиров, как в первый.
+    fn remember(&self) {
+        let new: Vec<Hash> = lock(&self.cards).iter().filter(|(_, k)| !k.noted && !k.save).map(|(h, _)| *h).collect();
+        for hash in new {
+            let _noting = lock(&self.noting); // удалят раздачу, пока пишем, — сотрут и описание
+            let Some(info) = self.engine.as_ref().and_then(|e| e.info(hash)) else { continue };
+            let Some(true) = lock(&self.cards).get_mut(&hash).map(|k| !std::mem::replace(&mut k.noted, true)) else { continue };
+            if !self.stored(hash)
+                && let Err(e) = self.recent.put(hash, &info)
+            {
+                crate::log!("описание раздачи {hash} на следующий раз не отложено: {e}");
+            }
+        }
+    }
+
     /// Отдаёт раздачу качалке и запоминает карточку.
-    fn launch(&self, live: &mut HashMap<Hash, Live>, src: Source, card: Card, save: bool) -> Result<()> {
+    fn launch(&self, live: &mut HashMap<Hash, Live>, mut src: Source, card: Card, save: bool) -> Result<()> {
+        if src.info.is_empty() && self.engine()?.info(src.hash).is_none() {
+            src.info = self.recall(src.hash).unwrap_or_default();
+        }
         let (hash, trackers) = (src.hash, src.trackers.clone());
         self.engine()?.add(src)?;
         let now = Instant::now();
@@ -265,6 +347,26 @@ impl Library {
                 crate::log!("ОШИБКА: раздача {hash} из базы не открылась: {e}");
                 *last = Some(Instant::now());
             }
+            return;
+        }
+        self.rename(hash, &i);
+    }
+
+    /// Имена в базе записаны прежней сборкой, а нынешняя прочла их лучше (`name.utf-8`): обновляем карточку.
+    fn rename(&self, hash: Hash, was: &Item) {
+        let Some(t) = self.get(hash).filter(|t| !t.files.is_empty() && (t.name != was.name || t.files != was.files)) else { return };
+        // Название, которое человек или приложение дали сами, не трогаем.
+        if let Some(k) = lock(&self.cards).get_mut(&hash).filter(|k| k.card.title == was.name) {
+            k.card.title = t.name.clone();
+        }
+        let change = |i: &mut Item| {
+            if i.title == i.name {
+                i.title = t.name.clone();
+            }
+            (i.name, i.files) = (t.name.clone(), t.files.clone());
+        };
+        if let Err(e) = self.store.edit(hash, change) {
+            crate::log!("ОШИБКА: имена раздачи {hash} в базе не обновлены: {e}");
         }
     }
 
@@ -286,6 +388,7 @@ impl Library {
             let _live = lock(&self.live);
             self.persist(h);
         }
+        self.remember();
     }
 
     /// Вызывается под замком `live`. `true` — раздача сейчас записана на диск.
@@ -294,6 +397,10 @@ impl Library {
         let mut cards = lock(&self.cards);
         let Some(k) = cards.get_mut(&hash).filter(|k| k.save) else { return false };
         k.save = false;
+        // Описание прислали пиры, а название — «кракозябры» прежней сборки: как в `rename`.
+        if self.store.get(hash).is_some_and(|i| i.name != t.name && i.title == i.name && k.card.title == i.name) {
+            k.card.title = t.name.clone();
+        }
         let (c, trackers) = (k.card.clone(), k.trackers.clone());
         drop(cards);
         let item = Item {
@@ -493,6 +600,10 @@ impl Library {
                 Err(e) => result = Err(e),
             }
         }
+        let _noting = lock(&self.noting);
+        if let Err(e) = self.recent.clear() {
+            result = Err(e.into());
+        }
         (closed, result)
     }
 
@@ -503,8 +614,22 @@ impl Library {
         let mut live = lock(&self.live);
         let r = self.engine()?.open(hash, file, how)?;
         let l = live.get_mut(&hash).ok_or(Error::NoTorrent)?;
-        l.keep(Instant::now() + self.idle());
-        Ok(Box::new(Watched(r, l.readers.clone())))
+        let now = Instant::now();
+        l.keep(now + self.idle());
+        let (all, id) = (self.viewers.clone(), self.viewers.next.fetch_add(1, Relaxed));
+        lock(&all.last).insert(id, now);
+        Ok(Box::new(Watched { r, _live: l.readers.clone(), all, id, told: now }))
+    }
+
+    /// Сколько читателей открыто, с плеерами на паузе. 0 — никто не смотрит, помешать некому. Считаются все, кто
+    /// взял файл через [`Library::reader`], и модули тоже. Фоновая работа сама не зритель: файл ей брать у качалки.
+    pub fn viewers(&self) -> usize {
+        lock(&self.viewers.last).len()
+    }
+
+    /// Идёт ли просмотр: кто-то получал данные недавно. Забытая пауза — уже не просмотр.
+    pub fn playing(&self, now: Instant) -> bool {
+        lock(&self.viewers.last).values().any(|t| now.saturating_duration_since(*t) < PLAYING)
     }
 
     /// Чужой хеш — не ошибка: приложения удаляют не глядя. `erase` стирает раздачу из базы и кэш, в
@@ -519,9 +644,18 @@ impl Library {
         if erase {
             self.store.remove(hash)?;
         }
-        done?;
-        live.remove(&hash);
-        Ok(())
+        if done.is_ok() {
+            live.remove(&hash);
+        }
+        drop(live);
+        if erase {
+            let _noting = lock(&self.noting);
+            // Раздача уже удалена: из-за описания это не сбой.
+            if let Err(e) = self.recent.remove(hash) {
+                crate::log!("описание раздачи {hash} не стёрлось: {e}");
+            }
+        }
+        done
     }
 
     /// Вызывается под замком `live`.
@@ -655,7 +789,7 @@ mod tests {
 
     /// Качалка без сети: помнит, что открыто.
     #[derive(Default)]
-    struct Fake(Mutex<HashMap<Hash, Torrent>>);
+    struct Fake(Mutex<HashMap<Hash, Torrent>>, Mutex<HashMap<Hash, Vec<u8>>>);
 
     struct Silent;
     impl Reader for Silent {
@@ -686,6 +820,9 @@ mod tests {
             };
             // Как и настоящая: описание, пришедшее позже, берёт и открытая раздача.
             let known = phase == Phase::Working;
+            if known {
+                self.1.lock().unwrap().insert(s.hash, s.info);
+            }
             self.0
                 .lock()
                 .unwrap()
@@ -708,7 +845,10 @@ mod tests {
             self.get(h)
         }
         fn info(&self, h: Hash) -> Option<Arc<[u8]>> {
-            self.get(h).filter(|t| t.phase == Phase::Working).map(|_| Arc::from(&b"de"[..]))
+            self.get(h).filter(|t| t.phase == Phase::Working).map(|_| {
+                // Описания в один байт — выдуманные, см. `add`.
+                self.1.lock().unwrap().get(&h).filter(|i| i.len() > 1).map_or(Arc::from(&b"de"[..]), |i| i[..].into())
+            })
         }
         fn close(&self, h: Hash, _: bool) -> Result<()> {
             self.0.lock().unwrap().remove(&h).map(|_| ()).ok_or(Error::NoTorrent)
@@ -754,6 +894,34 @@ mod tests {
         l.add(src, Card { title: format!("t{i}"), ..Card::default() }, false).unwrap();
     }
 
+    /// Прежняя сборка записала «кракозябры», нынешняя прочла имена: карточка обновляется, своё название остаётся.
+    #[test]
+    fn better_names_reach_the_base() {
+        let dir = std::env::temp_dir().join(format!("ts-names-{}", std::process::id()));
+        let conf = Arc::new(ts_conf::Config::open(&dir, &[]).unwrap().0);
+        let l = Library::new(Some(Arc::new(Fake::default())), conf, &dir, 8090);
+        for (i, title) in [(1, "Старое"), (2, "Моё")] {
+            let files = vec![FileInfo { path: "Старое/1".into(), len: 100 }].into();
+            let item = Item { title: title.into(), name: "Старое".into(), files, ..Item::default() };
+            l.store.put(h(i), item.clone(), b"de").unwrap();
+            let src = Source { hash: h(i), name: i.to_string(), trackers: vec![], peers: vec![], info: vec![1] };
+            l.add(src, Card::default(), false).unwrap();
+            let now = l.store.get(h(i)).unwrap();
+            assert_eq!(l.card(h(i)).title, now.title, "открытая и записанная");
+            assert_eq!((&*now.name, &*now.files[0].path), (&*i.to_string(), "a"));
+            assert_eq!(now.title, if i == 1 { "1" } else { "Моё" });
+        }
+        // то же, когда файла описания нет и его прислали пиры
+        let item = Item { title: "Старое".into(), name: "Старое".into(), ..Item::default() };
+        l.store.put(h(3), item.clone(), b"").unwrap();
+        let src = Source { hash: h(3), name: "Новое".into(), trackers: vec![], peers: vec![], info: vec![1] };
+        l.engine.as_ref().unwrap().add(src).unwrap();
+        lock(&l.cards).insert(h(3), Known { card: Card::from(&item), save: true, ..Known::default() });
+        assert!(l.persist(h(3)));
+        assert_eq!((l.store.get(h(3)).unwrap().title.as_str(), l.card(h(3)).title.as_str()), ("Новое", "Новое"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn h(i: u8) -> Hash {
         Hash([i; 20])
     }
@@ -777,6 +945,44 @@ mod tests {
         assert_eq!(l.close_idle(t + s(10_029)), []);
         assert_eq!(l.close_idle(t + s(10_031)), [h(1)]);
         assert!(l.live.lock().unwrap().is_empty() && l.cards.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn viewers_are_counted() {
+        let (l, _) = library(2);
+        let (t, s) = (Instant::now(), Duration::from_secs);
+        assert!(l.viewers() == 0 && !l.playing(t));
+        let (a, mut b) = (l.reader(h(0), 1).unwrap(), l.reader(h(1), 1).unwrap());
+        assert!(l.viewers() == 2 && l.playing(t + s(590)));
+        // Долгая пауза: спать можно, но зритель на месте. Ожидание без данных — не просмотр.
+        let _ = b.next(0, 1, s(0));
+        assert!(l.viewers() == 2 && !l.playing(t + s(620)));
+        l.viewers.last.lock().unwrap().insert(0, t + s(615)); // продолжил
+        assert!(l.playing(t + s(620)));
+        drop(a);
+        assert!(l.viewers() == 1 && !l.playing(t + s(620)));
+        drop(b);
+        assert!(l.viewers() == 0 && !l.playing(t));
+    }
+
+    /// Просмотром считаются данные, которые читатель получил.
+    #[test]
+    fn data_is_playing() {
+        struct Full;
+        impl Reader for Full {
+            fn size(&self) -> u64 {
+                1
+            }
+            fn next(&mut self, at: u64, _: usize, _: Duration) -> Result<Option<Chunk>> {
+                Ok(Some(Chunk::Memory { data: Arc::from(vec![0]), at: at as usize, len: 1 }))
+            }
+        }
+        let all = Arc::new(Viewers::default());
+        let old = Instant::now() - Duration::from_secs(5);
+        lock(&all.last).insert(7, old);
+        let mut r = Watched { r: Box::new(Full), _live: Arc::default(), all: all.clone(), id: 7, told: old };
+        r.next(0, 1, Duration::ZERO).unwrap();
+        assert!(lock(&all.last)[&7] > old);
     }
 
     /// Качалка закрыла раздачи сама. Ту, что ждёт описания и записи в базу, открываем снова, но не без конца.
@@ -804,6 +1010,55 @@ mod tests {
         l.add(src(6), Card::default(), true).unwrap();
         (0..=FALLS).for_each(|_| drop(fall(&[h(6)])));
         assert!(l.get(h(6)).is_none() && !l.cards.lock().unwrap().contains_key(&h(6)));
+    }
+
+    /// Фильм из Lampa в список не попадает, но второй раз его описание у пиров не спрашиваем — и после перезапуска тоже.
+    #[test]
+    fn remembers_what_was_opened() {
+        let dir = std::env::temp_dir().join(format!("ts-library-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let start = |ro: &str| {
+            let conf = ts_conf::Config::open(&dir, &[("server.read_only", ro.into())]).unwrap().0;
+            Library::new(Some(Arc::new(Fake::default())), Arc::new(conf), &dir, 8090)
+        };
+        let file = |name: &str| {
+            let info = format!("d6:lengthi5e4:name{}:{name}12:piece lengthi16384e6:pieces20:{}e", name.len(), "x".repeat(20));
+            ts_engine::torrent_file(format!("d4:info{info}e").as_bytes()).unwrap()
+        };
+        let magnet = |hash| Source { hash, name: String::new(), trackers: vec![], peers: vec![], info: vec![] };
+        let open = |l: &Library, hash| l.add(magnet(hash), Card::default(), false).map(|_| l.get(hash).unwrap().phase).unwrap();
+        let (a, b) = (file("film"), file("other"));
+        let l = start("no");
+        for s in [&a, &b] {
+            assert_eq!(open(&l, s.hash), Phase::GettingInfo, "первый раз — от пиров");
+            l.add(Source { info: s.info.clone(), ..magnet(s.hash) }, Card::default(), false).unwrap();
+        }
+        l.save_ready();
+        assert!(!l.stored(a.hash), "в список она от этого не попала");
+        l.close(a.hash, false).unwrap();
+        assert_eq!(open(&l, a.hash), Phase::Working);
+        let l = start("no");
+        assert!(l.list().is_empty());
+        assert_eq!((open(&l, a.hash), open(&l, b.hash)), (Phase::Working, Phase::Working), "после перезапуска");
+        // Удалил человек — забываем и описание.
+        l.close(a.hash, true).unwrap();
+        assert_eq!(open(&l, a.hash), Phase::GettingInfo);
+        assert_eq!(open(&start("yes"), b.hash), Phase::Working, "только для чтения — читать можно");
+        // Испорченный файл открыть не мешает.
+        std::fs::write(dir.join(format!("recent/{}.torrent", b.hash)), "d4:infodee").unwrap();
+        assert_eq!(open(&start("no"), b.hash), Phase::GettingInfo);
+        // Описание не стирается — из списка раздача всё равно уходит.
+        l.add(Source { info: a.info.clone(), ..magnet(a.hash) }, Card::default(), true).unwrap();
+        assert!(l.stored(a.hash));
+        let stuck = dir.join(format!("recent/{}.torrent", a.hash));
+        let _ = std::fs::remove_file(&stuck);
+        std::fs::create_dir(&stuck).unwrap();
+        l.close(a.hash, true).unwrap();
+        assert!(!l.stored(a.hash) && l.list().len() == 1, "осталась только вторая");
+        std::fs::remove_dir(&stuck).unwrap();
+        l.wipe().1.unwrap();
+        assert_eq!(std::fs::read_dir(dir.join("recent")).unwrap().count(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -8,6 +8,25 @@ pub fn in_progress(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::EINPROGRESS)
 }
 
+/// Сколько другая сторона не подтверждает отправленное. Подтверждает сама система, даже если программа там занята. Ноль —
+/// всё дошло или ждёт у нас, пока та сторона освободит место. `None` — узнать нельзя.
+pub fn unheard(s: &Socket) -> Option<std::time::Duration> {
+    // Начало `tcp_info` за годы не менялось: восемь байт, потом числа по четыре. `tcpi_unacked` из них пятое,
+    // `tcpi_last_ack_recv` — тринадцатое, в мс.
+    const SENT: usize = 2 + 4;
+    const AT: usize = 2 + 12;
+    let mut v = [0u32; AT + 1];
+    let mut len = size_of_val(&v) as libc::socklen_t;
+    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_INFO, v.as_mut_ptr() as _, &mut len) };
+    (r == 0 && len as usize == size_of_val(&v)).then(|| std::time::Duration::from_millis(if v[SENT] > 0 { v[AT] as u64 } else { 0 }))
+}
+
+/// Для проверок: всё, что придёт по этому соединению, система выбросит молча, будто дорога пропала. `false` — не умеем.
+#[doc(hidden)]
+pub fn deaf(s: &std::net::TcpStream) -> bool {
+    socket2::SockRef::from(s).attach_filter(&[socket2::SockFilter::new(6, 0, 0, 0)]).is_ok()
+}
+
 pub struct Poll {
     fd: OwnedFd,
     ev: Vec<libc::epoll_event>,

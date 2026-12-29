@@ -13,6 +13,10 @@ pub struct Probe {
     pub container: String,
     pub container_caps_name: &'static str,
     pub tracks: Vec<Track>,
+    /// Сколько байт и наносекунд в одном куске звука, если все они одинаковы. Скорости из заголовка верить нельзя: в DTS
+    /// там 1536 Кбит/с, а на деле 1510, и за час набежала бы минута.
+    #[serde(skip)]
+    pub pace: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -72,6 +76,8 @@ impl Track {
 
 /// Эти форматы ffmpeg можно открывать. Без списка он принял бы за фильм и плейлист со ссылками на чужие адреса.
 pub const FORMATS: &str = "matroska,avi,mov,mpegts";
+/// То же для озвучек отдельными файлами: форматы тех расширений, которые находит модуль `subtitles`.
+pub const VOICES: &str = "matroska,mov,aac,ac3,eac3,dts,flac,mp3,ogg,truehd,wav";
 
 /// Двое суток.
 const LONGEST: u64 = 48 * 3600 * 1_000_000_000;
@@ -112,7 +118,7 @@ impl Probe {
         };
         // Длину пишет автор файла: по ней строятся списки кусков. Невероятную считаем неизвестной.
         let duration = v["format"]["duration"].as_str().and_then(nanos).filter(|d| *d <= LONGEST).unwrap_or(0);
-        let mut p = Probe { duration, file_size, container: container.into(), container_caps_name: caps, tracks: vec![] };
+        let mut p = Probe { duration, file_size, container: container.into(), container_caps_name: caps, tracks: vec![], pace: pace(&v) };
         for s in v["streams"].as_array().into_iter().flatten().take(TRACKS) {
             if let Some(mut t) = track(s) {
                 t.index = p.tracks.iter().filter(|x| x.kind == t.kind).count();
@@ -122,6 +128,18 @@ impl Probe {
         }
         Ok(p)
     }
+}
+
+/// По началу файла: ffprobe показывает его куски, если попросить.
+fn pace(v: &Value) -> Option<(u64, u64)> {
+    let rate: u64 = v["streams"][0]["sample_rate"].as_str()?.parse().ok().filter(|r| (8000..=192_000).contains(r))?;
+    let all = v["packets"].as_array().filter(|a| a.len() >= 8)?;
+    let one = |p: &Value| Some((p["size"].as_str()?.parse::<u64>().ok()?, nanos(p["duration_time"].as_str()?)?));
+    let (size, time) = one(&all[0]).filter(|(s, t)| (1..1 << 20).contains(s) && (1..1_000_000_000).contains(t))?;
+    let same = |p| one(p).is_some_and(|(s, t)| s == size && t == time);
+    // Время в ответе округлено, а число отсчётов — целое.
+    let samples = ((time * rate + 500_000_000) / 1_000_000_000).max(1);
+    all.iter().all(same).then_some((size, samples * 1_000_000_000 / rate))
 }
 
 /// `"5400.120000"` → наносекунды, без потери последних знаков.

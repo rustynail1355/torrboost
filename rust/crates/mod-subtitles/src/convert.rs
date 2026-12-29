@@ -1,15 +1,35 @@
 //! Субтитры srt, ass, ssa и vtt — в WebVTT; кодировки UTF-8 и Windows-1251.
 
 /// `None` — разобрать нечего. Из ass остаётся только текст: цвета, места и шрифты пропадают.
-pub fn to_vtt(raw: &[u8], format: &str) -> Option<String> {
-    let text = decode(raw).replace("\r\n", "\n").replace('\r', "\n");
+pub fn to_vtt(raw: Vec<u8>, format: &str) -> Option<String> {
+    let mut text = lines(decode(raw));
     match format {
         "vtt" if text.starts_with("WEBVTT") => Some(text),
-        "vtt" => Some(format!("WEBVTT\n\n{text}")),
-        "srt" => Some(format!("WEBVTT\n\n{}", srt_times(text))),
+        "vtt" | "srt" => {
+            if format == "srt" {
+                text = srt_times(text);
+            }
+            text.insert_str(0, "WEBVTT\n\n");
+            Some(text)
+        }
         "ass" | "ssa" => ass(&text),
         _ => None,
     }
+}
+
+/// Концы строк — `\n`. На месте: файл бывает в 16 МБ, лишние копии ни к чему.
+fn lines(text: String) -> String {
+    let mut b = text.into_bytes();
+    let mut was = 0;
+    b.retain_mut(|c| {
+        let extra = *c == b'\n' && was == b'\r';
+        was = *c;
+        if *c == b'\r' {
+            *c = b'\n';
+        }
+        !extra
+    });
+    String::from_utf8(b).expect("менялись только концы строк")
 }
 
 /// `00:00:01,000` → `00:00:01.000`.
@@ -115,11 +135,14 @@ fn ass_text(s: &str) -> String {
 }
 
 /// Байты файла → текст. Не UTF-8 — значит, Windows-1251: русские субтитры часто в ней.
-pub fn decode(b: &[u8]) -> String {
-    let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
-    if let Ok(s) = std::str::from_utf8(b) {
-        return s.into();
+pub fn decode(mut b: Vec<u8>) -> String {
+    if b.starts_with(b"\xef\xbb\xbf") {
+        b.drain(..3);
     }
+    let b = match String::from_utf8(b) {
+        Ok(s) => return s,
+        Err(e) => e.into_bytes(),
+    };
     // Почти весь текст в UTF-8, испорчено несколько байт: это не Windows-1251.
     let (mut good, mut bad) = (0, 0);
     for c in b.utf8_chunks() {
@@ -205,16 +228,16 @@ mod tests {
     #[test]
     fn srt_and_vtt() {
         let srt = b"1\r\n00:00:01,000 --> 00:00:02,500\r\nHello, 1,000\r\n";
-        assert_eq!(to_vtt(srt, "srt").unwrap(), "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.500\nHello, 1,000\n");
-        assert_eq!(to_vtt(b"\xef\xbb\xbfWEBVTT\r\rx", "vtt").unwrap(), "WEBVTT\n\nx");
-        assert_eq!(to_vtt(b"x", "vtt").unwrap(), "WEBVTT\n\nx");
-        assert!(to_vtt(b"x", "sub").is_none());
+        assert_eq!(to_vtt(srt.to_vec(), "srt").unwrap(), "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.500\nHello, 1,000\n");
+        assert_eq!(to_vtt(b"\xef\xbb\xbfWEBVTT\r\rx\r\n\r\n\n".to_vec(), "vtt").unwrap(), "WEBVTT\n\nx\n\n\n");
+        assert_eq!(to_vtt(b"x".to_vec(), "vtt").unwrap(), "WEBVTT\n\nx");
+        assert!(to_vtt(b"x".to_vec(), "sub").is_none());
     }
 
     #[test]
     fn ass_to_vtt() {
         let head = "[Script Info]\nTitle: x\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
-        let one = |s: &str| to_vtt(format!("{head}{s}\n").as_bytes(), "ass");
+        let one = |s: &str| to_vtt(format!("{head}{s}\n").into_bytes(), "ass");
         assert_eq!(
             one("Dialogue: 0,0:00:03.00,0:00:04.50,D,,0,0,0,,{\\i1}Hello, <b>{\\i0}\\N\\Nsecond {x\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,first\nComment: 0,0:00:03.00,0:00:04.00,D,,0,0,0,,skip").unwrap(),
             "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfirst\n\n00:00:03.000 --> 00:00:04.500\nHello, &lt;b&gt;\nsecond {x\n\n"
@@ -230,22 +253,25 @@ mod tests {
             assert!(one(no).is_none(), "{no}");
         }
         // Вторая строка Format короче первой: у TorrServer здесь было падение.
-        assert!(to_vtt(b"[Events]\nFormat: A, Start, End, Text\nFormat: Start, End\nDialogue: 0:00:01.00,0:00:02.00\n", "ass").is_none());
+        assert!(
+            to_vtt(b"[Events]\nFormat: A, Start, End, Text\nFormat: Start, End\nDialogue: 0:00:01.00,0:00:02.00\n".to_vec(), "ass")
+                .is_none()
+        );
     }
 
     #[test]
     fn charsets() {
         let cp = [0xaf, 0xe6, 0xe0, 0xea, 0x20, 0xb3, 0x20, 0xba, 0xed, 0xee, 0xf2, 0x2c, 0x20, 0xb4, 0xe0, 0xed, 0xee, 0xea];
-        assert_eq!(decode(&cp), "Їжак і єнот, ґанок");
+        assert_eq!(decode(cp.to_vec()), "Їжак і єнот, ґанок");
         assert_eq!(Charset::named(" CP1251").unwrap().encode("Їжак і єнот, ґанок".into()), cp);
         assert_eq!(Charset::Windows1251.encode("a→b\u{fffd}ёЁя".into()), b"a?b?\xb8\xa8\xff");
         // Все байты туда и обратно; незанятый 0x98 — знак замены.
         for c in (0..=255u8).filter(|c| *c != 0x98) {
             assert_eq!(to_1251(from_1251(c)), c);
         }
-        assert_eq!(decode("Привет, мир".as_bytes()), "Привет, мир");
+        assert_eq!(decode("Привет, мир".into()), "Привет, мир");
         assert_eq!(
-            decode(&[&b"\xff\xff"[..], "Привет, мир и всем привет".as_bytes(), b"\xd0"].concat()),
+            decode([&b"\xff\xff"[..], "Привет, мир и всем привет".as_bytes(), b"\xd0"].concat()),
             "\u{fffd}Привет, мир и всем привет\u{fffd}"
         );
         assert!(Charset::named("koi8-r").is_none() && Charset::named("UTF_8") == Some(Charset::Utf8));

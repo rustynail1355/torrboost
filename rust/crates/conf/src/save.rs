@@ -1,6 +1,7 @@
 //! Правка `torrserver.conf` со страницы: проверка, запись, отмена и сброс. Рядом с файлом лежат
 //! `.bak` — каким он был до последней правки, `.good` — с каким сервер работал перед перезапуском,
-//! `.last` — последний принятый, на случай, если файл окажется пустым, и `.bad` — сам пустой файл.
+//! `.last` — последний принятый, на случай, если файл окажется пустым, `.bad` — сам пустой файл и
+//! `.before` — целый, если новый оборван на середине.
 
 use crate::conf::{Conf, is_rule, unquote};
 use crate::keys::{Apply, KEYS, Kind, PACE, find, module_keys, refuses, yes_no};
@@ -199,6 +200,7 @@ fn plain_yes(val: &str, switch: bool) -> String {
 impl Config {
     fn read_text(&self) -> Result<String, String> {
         match fs::read(self.path()) {
+            Ok(b) if zeros(&b) => Ok(String::new()),
             Ok(b) if b.contains(&0) => Err(format!("{NAME} в UTF-16: сохраните его в UTF-8")),
             Ok(b) => String::from_utf8(b).map_err(|_| format!("{NAME} не в UTF-8: сохраните его в UTF-8, иначе русские буквы пропадут")),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(NEW.into()),
@@ -370,7 +372,9 @@ impl Config {
                 Scope::One(k) => it.key == k,
                 Scope::Section(n) => section == n,
                 // Свои переменные нужны и строкам, которых сброс не трогает.
-                Scope::All => it.key != VARS && !DANGER.contains(&it.key.as_str()) && it.key != "network.proxy",
+                Scope::All => {
+                    it.key != VARS && !DANGER.contains(&it.key.as_str()) && !["network.proxy", "network.listen"].contains(&it.key.as_str())
+                }
             };
             let own = it.value != it.default || it.key == PRELOAD && it.source != "default";
             if mine && it.edit && (own || self.state().disk.has_problem(&it.key)) {
@@ -593,7 +597,7 @@ impl Config {
         for i in (0..KEYS.len()).filter(|&i| KEYS[i].apply == Apply::Restart) {
             live.set[i] = s.live.set[i].clone();
         }
-        (s.disk, s.live) = (ch.conf, live);
+        (s.disk, s.live, s.cut) = (ch.conf, live, None);
         self.refresh(&mut s);
         self.save_last(&mut s, &ch.text);
         Ok(())
@@ -727,10 +731,58 @@ impl Config {
         let mut s = self.state();
         match s.boot.clone() {
             _ if s.last_new => {} // пока запускались, файл уже поправили
-            Some(text) => self.save_last(&mut s, &text),
+            Some(text) => {
+                if let Some(note) = self.take_last(&mut s, &text) {
+                    ts_sys::log!("{note}");
+                }
+            }
             None if !s.lost && !s.now.yes("server.read_only") => drop(ts_sys::remove(&with_end(&self.path(), LAST))),
             None => {}
         }
+    }
+
+    /// `save_last` для файла, который правили не мы. Если он — начало прежнего, его могло оборвать внезапное
+    /// выключение, а мог укоротить и человек. Поэтому сами ничего не возвращаем: прежний, целый, откладываем
+    /// в `.before` и говорим об этом.
+    pub(crate) fn take_last(&self, s: &mut State, text: &str) -> Option<String> {
+        s.cut = None;
+        // И с `.before`: после следующего запуска оборванный файл уже лежит и в `.last`, а сказать надо снова.
+        let path = with_end(&self.path(), BEFORE);
+        let before = copy(&path).filter(|w| is_cut(text, w));
+        let old = copy(&with_end(&self.path(), LAST)).filter(|w| is_cut(text, w));
+        // Второй обрыв подряд: в `.before` уже лежит более полный.
+        let kept = before.as_ref().is_some_and(|b| old.as_ref().is_none_or(|o| b.starts_with(o.trim_end_matches('\u{fffd}'))));
+        let whole = if kept { before } else { old };
+        let Some(whole) = whole else {
+            self.save_last(s, text);
+            return None;
+        };
+        let mut note = format!("ОШИБКА: {NAME} обрывается там, где раньше были ещё настройки, действует то, что осталось");
+        let flag = self.mod_flags.get("modules").is_some_and(|m| m.contains_key("password"));
+        // Смотрим на сам файл: принятый на ходу действует для модулей только после перезапуска.
+        if !flag && password_on(&Conf::parse(&whole), &s.secrets) && !password_on(&s.disk, &s.secrets) {
+            note += ". Пароль был в пропавшей части: если её не вернуть, сервер не будет его спрашивать";
+        }
+        // Без этих строк сервер выходит в сеть иначе или пускает других.
+        let has = |c: &Conf, k: &str| c.lines.iter().any(|(n, _)| n == k);
+        let (was, now) = (Conf::parse(&whole), Conf::parse(text));
+        let gone: Vec<_> =
+            ["network.listen", "network.proxy", "server.allow"].into_iter().filter(|k| has(&was, k) && !has(&now, k)).collect();
+        if !gone.is_empty() {
+            note += &format!(". Пропали и важные строки: {}", gone.join(", "));
+        }
+        let read_only = s.now.yes("server.read_only");
+        let saved = if kept || read_only { Ok(()) } else { ts_sys::save(&path, whole.as_bytes()) };
+        match saved {
+            Ok(()) => {
+                let place = if kept || !read_only { BEFORE } else { LAST };
+                note += &format!(". Если вы его не сокращали, целый — рядом, в {NAME}{place}; если сокращали, удалите его");
+                self.save_last(s, text);
+            }
+            Err(e) => note += &format!(". Если вы его не сокращали, целый — рядом, в {NAME}{LAST}; отложить его не вышло: {e}"),
+        }
+        s.cut = Some(note.clone());
+        Some(note)
     }
 
     /// Не записалась — убираем и прежнюю: она вернула бы старый пароль или список, кого пускать.
@@ -749,16 +801,33 @@ impl Config {
 }
 
 pub(crate) const LAST: &str = ".last";
+const BEFORE: &str = ".before";
+
+/// `text` — начало файла `whole`, а настроек в нём меньше или последняя не дописана.
+fn is_cut(text: &str, whole: &str) -> bool {
+    // Обрыв посреди русской буквы при чтении превращается в этот знак.
+    let [start, whole] = [text, whole].map(|t| t.trim_end_matches('\u{fffd}'));
+    !blank(start) && start.len() < whole.len() && whole.starts_with(start) && Conf::parse(start).lines != Conf::parse(whole).lines
+}
 
 /// Последние рабочие настройки, если есть.
 pub(crate) fn last(dir: &Path) -> Option<String> {
-    let bytes = fs::read(with_end(&dir.join(NAME), LAST)).and_then(crate::fit).ok()?;
+    copy(&with_end(&dir.join(NAME), LAST))
+}
+
+fn copy(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).and_then(crate::fit).ok()?;
     String::from_utf8(bytes).ok().filter(|t| !blank(t))
 }
 
-/// В файле нет ничего, кроме пробелов и пустых строк.
+/// В файле нет ничего, кроме пробелов, пустых строк и нулей: их оставляет внезапное выключение.
 pub(crate) fn blank(text: &str) -> bool {
-    text.trim_start_matches('\u{feff}').trim().is_empty()
+    text.trim_start_matches('\u{feff}').chars().all(|c| c.is_whitespace() || c == '\0')
+}
+
+/// Нули есть, а кроме них и пробелов — ничего. В UTF-16 нули тоже есть, но между буквами.
+pub(crate) fn zeros(b: &[u8]) -> bool {
+    b.contains(&0) && b.iter().all(|c| *c == 0 || c.is_ascii_whitespace())
 }
 
 fn plain_default(id: &str) -> String {
@@ -817,8 +886,7 @@ pub fn reset_files(dir: &Path, sample: &str) -> io::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    // После отключения питания файл бывает и из одних нулей.
-    let spent = old.as_deref().is_none_or(|b| blank(&String::from_utf8_lossy(b).replace('\0', "")));
+    let spent = old.as_deref().is_none_or(|b| blank(&String::from_utf8_lossy(b)));
     if spent {
         // Прежние настройки могли уцелеть в `.bak` или в копии: пустым их не затираем.
         if let Some(b) = &old {

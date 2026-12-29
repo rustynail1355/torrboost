@@ -1,6 +1,6 @@
 #!/bin/sh
 # Маленький ffmpeg для модуля transcode: одна программа без библиотек рядом. Внутри контейнера: build.sh <amd64|arm64>…
-# Есть только то, чем пользуется модуль: чтение mkv, mp4, avi и ts, перевод в H.264, AAC и WebVTT. Лицензия — GPL из-за libx264.
+# Есть только то, чем пользуется модуль: чтение mkv, mp4, avi, ts и озвучек отдельными файлами, перевод в H.264, AAC и WebVTT. Лицензия — GPL из-за libx264.
 # Нет: AV1 (нужна ещё одна библиотека, dav1d) и видеокарт (их драйверы не подключить к программе без библиотек).
 # HDR переводит сам scale, он умеет это с восьмой версии. Ассемблер обязателен: без него видео переводится в разы медленнее.
 # С ним -Os не медленнее -O2, а программа меньше на 2 МБ (замер 26.12.2026: H.264, HEVC, HDR, DTS, AC3). HDR через scale втрое дороже, чем через
@@ -36,7 +36,7 @@ for arch; do
   export PKG_CONFIG_LIBDIR="$w/x/lib/pkgconfig"
   /ff/ffmpeg-8.1.3/configure --cc="$w/bin/cc" --ar="$w/bin/ar" --ranlib="$w/bin/ranlib" --enable-cross-compile --target-os=linux --arch=$cpu \
     --disable-autodetect --enable-zlib --enable-iconv --enable-gpl --enable-libx264 --pkg-config=pkg-config --pkg-config-flags=--static --disable-everything \
-    --enable-demuxer=matroska,avi,mov,mpegts --enable-muxer=mp4,webvtt,null --enable-protocol=http,tcp,pipe --enable-parsers --enable-bsfs \
+    --enable-demuxer=matroska,avi,mov,mpegts,aac,ac3,eac3,dts,flac,mp3,ogg,truehd,wav --enable-muxer=mp4,webvtt,null --enable-protocol=http,tcp,pipe --enable-parsers --enable-bsfs \
     --enable-encoder=libx264,aac,webvtt --enable-indev=lavfi \
     --enable-decoder=wrapped_avframe,h264,hevc,vp8,vp9,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,h263,mjpeg,png,mpeg1video,mpeg2video,wmv1,wmv2,wmv3,vc1,theora \
     --enable-decoder=aac,aac_latm,ac3,eac3,dca,truehd,mlp,flac,opus,vorbis,mp1,mp2,mp3,alac,wmav1,wmav2,wmapro,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_alaw,pcm_mulaw,pcm_bluray,pcm_dvd,tta,wavpack,adpcm_ms,adpcm_ima_wav \

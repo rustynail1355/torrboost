@@ -2,7 +2,7 @@
 
 use socket2::{Domain, InterfaceIndexOrAddress, Protocol, Socket, Type};
 use std::io;
-use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6, UdpSocket};
 
 #[cfg(unix)]
 #[path = "lan/unix.rs"]
@@ -55,6 +55,25 @@ pub fn inside(name: &str) -> bool {
 /// Карты, через которые можно обратиться сразу ко всей сети.
 pub fn cards() -> io::Result<Vec<Card>> {
     os::cards()
+}
+
+/// Роутер, через который ходит в интернет наш адрес `us`; «любой» — тот, что выберет система. У туннеля VPN адреса
+/// роутера нет, а Android приложениям его не говорит: там берём первый адрес нашей сети, обычно это он.
+pub fn gateway(us: Ipv4Addr) -> Option<Ipv4Addr> {
+    let own = own(us)?;
+    os::gateway(own).or_else(|| first(own))
+}
+
+/// Адрес этой машины, с которого она ходит в интернет.
+pub fn own(us: Ipv4Addr) -> Option<Ipv4Addr> {
+    let s = UdpSocket::bind((us, 0)).ok()?;
+    s.connect((Ipv4Addr::new(1, 1, 1, 1), 9)).ok()?; // пакетов не шлёт, только выбирает дорогу
+    if let IpAddr::V4(own) = s.local_addr().ok()?.ip() { Some(own) } else { None }
+}
+
+fn first(own: Ipv4Addr) -> Option<Ipv4Addr> {
+    let [a, b, c, _] = own.octets();
+    Some(Ipv4Addr::new(a, b, c, 1)).filter(|g| own.is_private() && *g != own)
 }
 
 /// Имя компьютера; пусто — система его не знает.
@@ -117,6 +136,15 @@ mod tests {
             assert!(c.addrs.iter().all(|(a, bits)| !a.is_loopback() && *bits <= if a.is_ipv4() { 32 } else { 128 }), "{c:?}");
         }
         assert!(!host_name().contains('\0'));
+    }
+
+    #[test]
+    fn gateway_is_at_home() {
+        assert_eq!(first([10, 2, 0, 2].into()), Some([10, 2, 0, 1].into()), "туннель VPN");
+        assert_eq!((first([10, 2, 0, 1].into()), first([9, 9, 9, 9].into())), (None, None));
+        if let Some(g) = gateway(Ipv4Addr::UNSPECIFIED) {
+            assert!(!g.is_unspecified() && !g.is_loopback(), "{g}");
+        }
     }
 
     /// Двое на одном порту слышат одно и то же.

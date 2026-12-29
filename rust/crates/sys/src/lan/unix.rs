@@ -44,6 +44,48 @@ pub fn cards() -> io::Result<Vec<Card>> {
     Ok(out)
 }
 
+/// Роутер из таблицы дорог. Android приложениям её не показывает.
+pub fn gateway(own: Ipv4Addr) -> Option<Ipv4Addr> {
+    let mut list = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return None;
+    }
+    let (mut name, mut at) = (None, list);
+    while let Some(i) = unsafe { at.as_ref() } {
+        at = i.ifa_next;
+        if address(i.ifa_addr) == Some(own.into()) {
+            name = Some(unsafe { CStr::from_ptr(i.ifa_name) }.to_string_lossy().into_owned());
+        }
+    }
+    unsafe { libc::freeifaddrs(list) };
+    road(&std::fs::read_to_string("/proc/net/route").ok()?, name?.split(':').next()?)
+}
+
+/// Дорога «ко всем» через карту `card`; из нескольких — самая короткая. Адреса там записаны числом в порядке байтов процессора.
+fn road(table: &str, card: &str) -> Option<Ipv4Addr> {
+    let one = |l: &str| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let all = f.len() > 7 && f[0] == card && f[1] == "00000000" && f[7] == "00000000";
+        let to = u32::from_str_radix(f.get(2)?, 16).ok().filter(|g| all && *g != 0)?;
+        Some((f[6].parse::<u32>().ok()?, Ipv4Addr::from(to.to_ne_bytes())))
+    };
+    table.lines().filter_map(one).min_by_key(|r| r.0).map(|r| r.1)
+}
+
+#[test]
+fn road_to_the_router() {
+    let hex = |ip: [u8; 4]| format!("{:08X}", u32::from_ne_bytes(ip));
+    let (a, b, c) = (hex([192, 168, 1, 1]), hex([192, 168, 1, 2]), hex([10, 0, 0, 1]));
+    let t = format!(
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\n\
+         eth0\t00000000\t{b}\t0003\t0\t0\t200\t00000000\t0\neth0\t00000000\t{a}\t0003\t0\t0\t100\t00000000\t0\n\
+         eth0\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\nwg0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\n\
+         eth1\t00000000\t{c}\t0003\t0\t0\t0\t00000000\t0\n"
+    );
+    assert_eq!(road(&t, "eth0"), Some([192, 168, 1, 1].into()));
+    assert_eq!((road(&t, "wg0"), road(&t, "нет"), road("", "eth0")), (None, None, None));
+}
+
 fn address(a: *const libc::sockaddr) -> Option<IpAddr> {
     match unsafe { a.as_ref() }?.sa_family as i32 {
         libc::AF_INET => {

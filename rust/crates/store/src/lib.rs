@@ -6,8 +6,10 @@
 //! Файл заменяется целиком или не меняется вовсе, поэтому выключение питания не портит базу, а
 //! испорченный файл отнимает одну раздачу, а не все. Карточки лежат и в памяти, описания — нет.
 
+mod recent;
 mod viewed;
 
+pub use recent::Recent;
 pub use viewed::{Marks, Viewed};
 
 use serde::{Deserialize, Serialize};

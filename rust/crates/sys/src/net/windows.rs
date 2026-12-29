@@ -9,6 +9,18 @@ pub fn in_progress(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::WouldBlock
 }
 
+/// Сколько другая сторона не подтверждает отправленное, здесь не узнать. И незачем: Windows закрывает такое соединение сама
+/// примерно через 20 с.
+pub fn unheard(_: &Socket) -> Option<std::time::Duration> {
+    None
+}
+
+/// Для проверок, только в Linux.
+#[doc(hidden)]
+pub fn deaf(_: &std::net::TcpStream) -> bool {
+    false
+}
+
 pub struct Poll {
     list: Vec<WSAPOLLFD>,
     id: Vec<u64>,

@@ -35,7 +35,8 @@ static FILES: &[(&str, &str, &[u8])] = files! {
 };
 
 /// Первая часть адреса → модуль, которому он принадлежит. Выключенный модуль не описывается.
-const OWNERS: [(&str, &str); 8] = [
+const OWNERS: [(&str, &str); 9] = [
+    ("audio", "subtitles"),
     ("ffp", "mediainfo"),
     ("gst", "transcode"),
     ("search", "search_rutor"),

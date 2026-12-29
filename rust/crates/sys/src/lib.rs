@@ -1,9 +1,11 @@
 //! Всё, что в Linux, Android и Windows делается по-разному. В остальных частях сервера
 //! `cfg(unix)`, `cfg(windows)` и `libc` быть не должно: это проверяет `check.sh`.
 
+mod awake;
 mod cores;
 mod priority;
 
+pub use awake::Awake;
 pub use cores::limit_cores;
 pub use priority::low_priority;
 use std::fs::File;
@@ -18,7 +20,8 @@ pub mod lan;
 pub mod log;
 pub mod net;
 mod program;
-pub use files::{booted, create_dir, create_private, memory, only_owner, place, remove, same_owner, save, save_secret};
+pub mod tray;
+pub use files::{booted, create_dir, create_private, free, memory, only_owner, place, remove, same_owner, save, save_secret};
 pub use program::{calm, command, find_program, limit_memory};
 
 #[cfg(unix)]

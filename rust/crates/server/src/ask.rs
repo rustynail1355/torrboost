@@ -24,7 +24,7 @@ const BODY: usize = 1 << 20;
 const TOGETHER: usize = 16;
 
 /// Адрес и всё, что под ним.
-const GET: &[&str] = &["/echo", "/search", "/torznab/search", "/ffp", "/subs", "/shutdown"];
+const GET: &[&str] = &["/echo", "/search", "/torznab/search", "/ffp", "/subs", "/audio", "/shutdown"];
 /// Только сам адрес.
 const POST: &[&str] = &["/torrents", "/viewed", "/settings", "/cache", "/torznab/test"];
 
@@ -202,6 +202,7 @@ mod tests {
             ("GET", "/torznab/search/"),
             ("GET", "/ffp/ab/1"),
             ("GET", "/subs/ab/1"),
+            ("GET", "/audio/ab/1"),
             ("POST", "/torrents"),
         ] {
             assert!(allowed(m, p), "{m} {p}");

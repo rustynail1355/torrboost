@@ -1,8 +1,9 @@
 //! Один пир: рукопожатие, шифрование, разбор его сообщений и ответы на них.
 
+use crate::cipher::{Cipher, Flow};
 use crate::disk::{Ask, Block, Buf, Shared, lock};
 use crate::find;
-use crate::mse::{Mse, MseOut, Rc4, Step, Want};
+use crate::mse::{Mse, MseOut, Step, Want};
 use crate::pick::{BLOCK, Pick, Piece, Req, bit};
 use crate::proxy::Knock;
 use crate::rules::{MAX_QUEUE, Queue, Recent, SEC, Speed};
@@ -65,7 +66,7 @@ pub struct Peer {
     pub born: u64,
     /// Звонили мы.
     pub call: bool,
-    /// Без шифрования: на шифрованное пир уже ответил отказом.
+    /// Начинаем без шифра.
     pub plain: bool,
     knock: Option<Knock>,
     /// Второе соединение с тем же адресом: его смерть не неудача.
@@ -75,6 +76,12 @@ pub struct Peer {
     pub id: [u8; 20],
     /// Когда мы ему последний раз что-то говорили.
     pub said: u64,
+    /// Когда от него последний раз что-то пришло.
+    pub heard: u64,
+    /// С какого времени проверяем, жива ли дорога к нему; 0 — не проверяем.
+    pub probed: u64,
+    /// Дорога к нему пропала: наше до него не доходит.
+    pub lost: bool,
     pub stage: Stage,
     /// Поздоровался, но место ещё не дали.
     pub fresh: bool,
@@ -88,8 +95,8 @@ pub struct Peer {
     pub dead: bool,
     /// Когда последний раз слушали его о других пирах.
     pex_at: u64,
-    rx: Option<Rc4>,
-    tx: Option<Rc4>,
+    rx: Option<Flow>,
+    tx: Option<Flow>,
     // расширения: как он назвал сообщения с описанием
     pub meta_id: u8,
     pub meta_size: usize,
@@ -193,6 +200,7 @@ pub struct Core {
     pub nodes: Vec<SocketAddr>,
     /// Только шифрованные подключения.
     pub encrypt: bool,
+    pub cipher: Cipher,
     pub found: Vec<SocketAddr>,
     /// Собираем описание раздачи; `None` — оно уже есть.
     pub meta: Option<Vec<Draft>>,
@@ -271,6 +279,9 @@ impl Peer {
             reached: false,
             id: [0; 20],
             said: now,
+            heard: now,
+            probed: 0,
+            lost: false,
             stage,
             fresh: false,
             seated: false,
@@ -418,6 +429,7 @@ impl Peer {
         if self.dead {
             return;
         }
+        (self.heard, self.probed) = (cx.now, 0);
         match &mut self.stage {
             Stage::Connecting => {}
             Stage::Proxy(k, inp) => {
@@ -440,7 +452,7 @@ impl Peer {
                     Step::Bad => self.dead = true,
                     Step::Done { rx, tx, used, .. } => {
                         let mut rest = inp.split_off(used);
-                        (self.rx, self.tx) = (rx, tx);
+                        (self.rx, self.tx) = (rx.map(Flow::new), tx.map(Flow::new));
                         if let Some(r) = &mut self.rx {
                             r.apply(&mut rest);
                         }
@@ -486,6 +498,7 @@ impl Peer {
         }
         self.client = client(&self.id);
         self.stage = Stage::Talk;
+        [&mut self.rx, &mut self.tx].into_iter().flatten().for_each(|f| f.join(&cx.cipher));
         (self.fresh, self.reached) = (true, true);
         if !self.call {
             self.say(&cx.greeting());
@@ -756,8 +769,9 @@ impl Peer {
                 self.pex_at = cx.now;
                 if cx.found.len() < 1000 {
                     let added = |k: &str| get(d, k).and_then(text).unwrap_or_default();
-                    cx.found.extend(find::compact(added("added")).take(100));
-                    cx.found.extend(find::compact6(added("added6")).take(100));
+                    let honest = find::told_by(self.addr.ip(), &cx.public);
+                    cx.found.extend(find::compact(added("added")).take(100).filter(&honest));
+                    cx.found.extend(find::compact6(added("added6")).take(100).filter(&honest));
                 }
             }
             META_ID => {
@@ -948,8 +962,8 @@ pub struct Guest {
     pub out: Vec<u8>,
     inp: Vec<u8>,
     mse: Mse,
-    rx: Option<Rc4>,
-    tx: Option<Rc4>,
+    rx: Option<Flow>,
+    tx: Option<Flow>,
 }
 
 pub enum Greet {
@@ -979,7 +993,7 @@ impl Guest {
             Step::Bad => Greet::Bad,
             Step::Done { rx, tx, used, mut ia, ih } => {
                 let mut rest = self.inp.split_off(used);
-                (self.rx, self.tx) = (rx, tx);
+                (self.rx, self.tx) = (rx.map(Flow::new), tx.map(Flow::new));
                 if let Some(r) = &mut self.rx {
                     r.apply(&mut rest);
                 }
@@ -1142,6 +1156,27 @@ mod tests {
         assert_eq!((p.skipped, p.queue.iter().copied().collect::<Vec<_>>()), (0, was[5..8].to_vec()));
     }
 
+    /// Поток шифра завис, а пир говорит: слышно его сразу, и молчащим он не считается.
+    #[test]
+    fn a_peer_is_heard_when_the_cipher_thread_is_stuck() {
+        let (mut v, mut cx) = crate::seats::tests::stuck(4);
+        let p = v[0].as_mut().unwrap();
+        let (c, _held) = crate::cipher::tests::stuck();
+        let key = || crate::mse::Rc4::new(&[7; 20]);
+        let (mut f, mut theirs) = (Flow::new(key()), key());
+        f.join(&c);
+        (p.rx, p.choked) = (Some(f), true);
+        for i in 0..200 {
+            cx.now += SEC;
+            p.probed = cx.now - 1;
+            // Пустые сообщения, а за ними — «разрешаю» или «запрещаю».
+            let mut m = [vec![0; 4000], if i % 2 == 0 { UNCHOKE } else { CHOKE }.to_vec()].concat();
+            theirs.apply(&mut m);
+            tell(p, &m, &mut cx);
+            assert_eq!((p.heard, p.probed, p.choked, p.dead), (cx.now, 0, i % 2 == 1, false));
+        }
+    }
+
     fn tell(p: &mut Peer, m: &[u8], cx: &mut Core) {
         p.feed(&mut m.to_vec(), cx);
     }
@@ -1208,6 +1243,31 @@ mod tests {
         assert!(!after(false, false, 0) && !after(true, false, SEC) && !after(true, false, 9 * SEC), "ничего не дал");
         assert!(after(true, true, SEC), "дал блок");
         assert!(after(false, false, 9 * SEC), "его не просили");
+    }
+
+    /// Чужой из интернета назвал наши домашние адреса: звонить туда нельзя. Сосед по дому знает их и правда.
+    #[test]
+    fn a_stranger_cannot_send_us_to_the_home_network() {
+        let six = |a: &str| [&a.parse::<std::net::Ipv6Addr>().unwrap().octets()[..], &[0, 80]].concat();
+        let (v4, v6) = (
+            [[192, 168, 1, 1, 0, 80], [10, 0, 0, 2, 0, 80], [100, 64, 0, 1, 0, 80], [9, 9, 9, 9, 0, 80]].concat(),
+            [six("fd00::1"), six("::ffff:192.168.1.1"), six("2001:db8::1")].concat(),
+        );
+        let dict = [&b"d5:added24:"[..], &v4, b"6:added654:", &v6, b"e"].concat();
+        let found = |from: &str| {
+            let (mut v, mut cx) = crate::seats::tests::stuck(4);
+            let p = v[0].as_mut().unwrap();
+            (cx.pex, p.addr) = (true, from.parse().unwrap());
+            tell(p, &ext(PEX_ID, &dict), &mut cx);
+            cx.found.iter().map(|a| a.to_string()).collect::<Vec<_>>()
+        };
+        for stranger in ["8.8.4.4:5", "[2001:db8:1::5]:5"] {
+            assert_eq!(found(stranger), ["9.9.9.9:80", "[2001:db8::1]:80"], "{stranger}");
+        }
+        for ours in ["192.168.1.7:5", "10.1.1.1:5", "[fd00::7]:5"] {
+            assert_eq!(found(ours).len(), 7, "{ours}");
+        }
+        assert_eq!(found("100.70.0.1:5"), ["100.64.0.1:80", "9.9.9.9:80", "[2001:db8::1]:80"], "сосед по сети провайдера");
     }
 
     /// В закрытой раздаче пиров даёт только трекер (BEP 27).

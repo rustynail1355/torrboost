@@ -71,6 +71,8 @@ struct State {
     last_new: bool,
     /// Файл был, но не прочитан.
     lost: bool,
+    /// Файл обрывается на середине прежнего: что об этом сказать на странице.
+    cut: Option<String>,
     secrets: Secrets,
     now: Arc<Values>,
 }
@@ -138,7 +140,8 @@ impl Config {
         let empty = boot.as_deref().is_some_and(save::blank);
         let last = if empty { save::last(dir) } else { None };
         let taken = if last.is_some() { save::with_end(&path, save::LAST) } else { path };
-        let boot = last.or(boot);
+        // Нули в разбор не пускаем: вышла бы «строка с ошибкой».
+        let boot = last.or(if empty { Some(String::new()) } else { boot });
         if empty && boot.as_deref().is_some_and(|b| !save::blank(b)) {
             notes.push(format!("ОШИБКА: {NAME} пуст, действуют последние рабочие настройки из копии"));
         }
@@ -187,6 +190,7 @@ impl Config {
             empty,
             last_new: false,
             lost,
+            cut: None,
             secrets,
             now,
         };
@@ -217,7 +221,8 @@ impl Config {
 
     /// Ошибки файла, как он есть на диске.
     pub fn problems(&self) -> Vec<String> {
-        self.state().disk.problems.iter().map(Problem::to_string).collect()
+        let s = self.state();
+        s.cut.iter().cloned().chain(s.disk.problems.iter().map(Problem::to_string)).collect()
     }
 
     /// Ответ на `/settings` `get`. `secrets` — вместе с ключами: странице чужого сайта их не отдаём.
@@ -240,20 +245,30 @@ impl Config {
     }
 
     /// `/settings` `set`: приложение присылает все поля разом. Поля, которыми распоряжается файл,
-    /// меняются до перезапуска, остальные — насовсем.
+    /// меняются до перезапуска, остальные — насовсем. Не присланное поле файла остаётся как есть, остальные
+    /// не присланные — ноль, как у TorrServer.
     pub fn set_old(&self, sent: Value) -> Result<(), String> {
-        let Value::Object(sent) = sent else { return Err("sets must be an object".into()) };
-        let sent = old::complete(sent)?;
+        let Value::Object(mut sent) = sent else { return Err("sets must be an object".into()) };
         let mut s = self.state();
         if s.now.yes("server.read_only") {
             return Ok(()); // TorrServer тоже молчит
         }
         let (file, now) = (values::merge(&s.base, &s.live, &Old::new(), self.ram), &s.now.old);
         let governed = values::governed(&s.live);
+        let given = |k: &str| sent.iter().any(|(n, v)| n.eq_ignore_ascii_case(k) && !v.is_null());
+        let silent: Vec<&str> = governed.iter().copied().filter(|k| !given(k)).collect();
+        // До разбора: он смотрит и на соседей, без папки кэш ушёл бы с диска в память.
+        for k in &silent {
+            sent.retain(|n, _| !n.eq_ignore_ascii_case(k));
+            sent.extend(now.get(*k).map(|v| (k.to_string(), v.clone())));
+        }
+        let sent = old::complete(sent)?;
         let (mut keep, mut temp) = (sent.clone(), Old::new());
         for (k, v) in &sent {
             let by_file = governed.contains(&k.as_str());
-            if by_file && file.get(k) != Some(v) {
+            if silent.contains(&k.as_str()) {
+                temp.extend(s.temp.get(k).map(|was| (k.clone(), was.clone())));
+            } else if by_file && file.get(k) != Some(v) {
                 temp.insert(k.clone(), v.clone());
             }
             // Второе условие — кэш, урезанный по памяти: приложение вернуло то, что прочитало.
@@ -317,6 +332,7 @@ impl Config {
             Ok(t) if s.emptied(&t) => {
                 return Some(vec![format!("Правка {NAME} не принята: файл пуст, действуют прежние настройки")]);
             }
+            Ok(t) if save::blank(&t) => String::new(),
             Ok(t) => t,
             Err(e) => return Some(vec![format!("ОШИБКА: правка {NAME} не прочитана ({e}), действуют прежние настройки")]),
         };
@@ -338,14 +354,15 @@ impl Config {
         }
         s.disk = new;
         self.refresh(&mut s);
-        self.save_last(&mut s, &text);
-        Some(vec![format!("Правка {NAME} принята; то, что меняется только при запуске, ждёт перезапуска")])
+        let mut notes = vec![format!("Правка {NAME} принята; то, что меняется только при запуске, ждёт перезапуска")];
+        notes.extend(self.take_last(&mut s, &text));
+        Some(notes)
     }
 }
 
 /// Текст ли это, который можно разобрать по строкам.
 fn fit(b: Vec<u8>) -> std::io::Result<Vec<u8>> {
-    match b.contains(&0) {
+    match b.contains(&0) && !save::zeros(&b) {
         true => Err(std::io::Error::other("он в UTF-16, сохраните его в UTF-8")), // так пишет PowerShell
         // Весь файл был бы одной строкой, а с # в начале — одним пояснением.
         false if b.contains(&b'\r') && !b.contains(&b'\n') => {

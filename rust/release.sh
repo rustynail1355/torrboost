@@ -64,6 +64,7 @@ for f in linux-amd64 linux-arm64 linux-armv7 windows-amd64 android-arm64; do
   mkdir "$dir"
   cp "out/torrserver-$f$ext" "$dir/torrserver$ext"
   cp ../LICENSE out/licenses/THIRD-PARTY.txt out/licenses/SOURCE.txt torrserver.conf.example "$dir/"
+  [[ $f != linux* ]] || cp -p linux/install.sh "$dir/"
   # Рядом с программой папки rust нет: образец настроек лежит тут же, остальное — в репозитории.
   for r in README.md README.ru.md; do
     sed -e 's#\[rust/torrserver\.conf\.example\](rust/#[torrserver.conf.example](#' -e "s#](rust/#](${repo:-https://example.invalid}/blob/v${num%%-*}/rust/#g" "../$r" > "$dir/$r"
@@ -74,6 +75,8 @@ for f in linux-amd64 linux-arm64 linux-armv7 windows-amd64 android-arm64; do
 done
 for img in torrserver-boost torrserver-boost-mini; do for arch in amd64 arm64; do docker save "$img:$short-$arch" | gzip > "$OUT/$img-$short-docker-$arch.tar.gz"; done; done
 cp "$apk" "$OUT/torrserver-boost-mini-$short-android.apk"
+# Отдельным файлом — для установки одной командой.
+cp linux/install.sh "$OUT/"
 # Исходники сервера без замороженного форка на Go и порядков стенда. VERSION заменяет git: из архива собирается та же версия.
 git -C .. archive --prefix="torrserver-boost-$short/" --add-virtual-file="torrserver-boost-$short/rust/VERSION:$num $commit" \
   -o "$PWD/$OUT/torrserver-boost-$short-source.tar.gz" HEAD -- LICENSE README.md README.ru.md .gitignore .github rust ':!rust/STAND.md'

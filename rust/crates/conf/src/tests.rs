@@ -257,6 +257,80 @@ fn yes_by_first_letter() {
     assert!(p.c.problems().is_empty());
 }
 
+/// Ошибка в адресе для пиров не должна открывать все адреса: его задают ради VPN.
+#[test]
+fn bad_listen_is_not_all() {
+    let lost = |line: &str| {
+        let p = page(&format!("[network]\n{line}\n"));
+        let told = p.c.problems().iter().any(|l| l.contains("[network] listen") && l.contains("качать не будет"));
+        assert_eq!(told, p.c.now().lost_listen(), "{line}: {:?}", p.c.problems());
+        told
+    };
+    for line in [
+        "listen = 10.8.0.2",
+        "listen = 10.8.0.2:",
+        "listen = 10.8.0.2:0",
+        "listen = 10.8.0.:50000",
+        "listen = tun0",
+        "listen = 50000",
+        "listen = 10.8.0.2:50000:",
+        "listen 10.8.0.2:50000",
+        "Listen: 10.8.0.2:50000",
+        "listen [fd00::2]",
+        "listen: [fd00::2]",
+        "listen 10.8.0.2:50000 [vpn]",
+        "listen: = 10.8.0.2:50000",
+        "listen 10.8.0.2:50000 dev=tun0",
+        "listen 10.8.0.2:50000\nlisten =",
+        "listen =\nlisten 10.8.0.2:50000",
+        "listen =\nlisten = 10.8.0.2:50000",
+    ] {
+        assert!(lost(line), "{line}");
+    }
+    for line in ["", "listen = all", "#listen = tun0", "listen = 10.8.0.2:50000", "listen = [fd00::2]:50000", "listener 5"] {
+        assert!(!lost(line), "{line}");
+    }
+    // Адреса не назвали никакого — качаем, как без строки, но об ошибке говорим.
+    for line in ["listen =", "listen = :50000", "listen", "listen :50000", "Listen:50000"] {
+        assert!(!lost(line), "{line}");
+        let p = page(&format!("[network]\n{line}\n"));
+        assert!(p.c.problems().iter().any(|l| l.contains("[network] listen") && l.contains("качает на всех")), "{line}");
+        assert!(p.c.now().engine().listen.is_none(), "{line}");
+    }
+    // Ключ запуска главнее строки файла, ошибка в ней уже ни на что не влияет.
+    let p = page_with("[network]\nlisten = tun0\n", &[("network.listen", "10.8.0.2:50000".into())], None);
+    assert!(!p.c.now().lost_listen() && p.c.now().engine().listen.is_some());
+    // Исправили: качалка включится только после перезапуска, и страница об этом говорит, даже если теперь там all.
+    let mut p = page("[network]\nlisten = tun0\n");
+    assert!(!p.item("network.listen").waiting);
+    p.save(&[("network.listen", "all")]);
+    assert!(p.item("network.listen").waiting && p.c.problems().is_empty());
+    p.again();
+    assert!(!p.item("network.listen").waiting && !p.c.now().lost_listen());
+    // Строку без «=» тоже можно исправить и сбросить со страницы.
+    for line in ["listen [fd00::2]", "listen: = 10.8.0.2:50000"] {
+        let p = page(&format!("[network]\n{line}\ndns = 9.9.9.9\n"));
+        p.save(&[("network.listen", "10.8.0.2:50000")]);
+        assert!(p.c.problems().is_empty() && p.text().contains(&format!("#{line}\n")), "{line}: {}", p.text());
+    }
+    for val in ["10.8.0.2:50000", "all", ""] {
+        let mut p = page("[network]\nlisten 10.8.0.2:50000  # VPN\ndns = 9.9.9.9\n");
+        p.save(&[("network.listen", val)]);
+        assert!(p.c.problems().is_empty() && p.text().contains("#listen 10.8.0.2:50000  # VPN\n"), "{val}: {}", p.text());
+        p.again();
+        assert_eq!((p.c.now().lost_listen(), p.c.now().engine().listen.is_some()), (false, val.contains(':')), "{val}");
+    }
+    // Верная строка рядом с испорченной действует, в каком бы порядке они ни стояли.
+    for text in ["listen 1.2.3.4\nlisten = 10.8.0.2:50000", "listen = 10.8.0.2:50000\nlisten 1.2.3.4"] {
+        let v = page(&format!("[network]\n{text}\n")).c.now();
+        assert!(!v.lost_listen() && v.engine().listen.is_some(), "{text}");
+    }
+    // Общий сброс не трогает адрес, как и прокси: иначе качалка пошла бы мимо VPN.
+    let p = page("[peers]\nupnp = no\n[network]\nlisten = 10.8.0.2:50000\n");
+    p.c.commit(p.c.prepare_reset(Scope::All).unwrap()).unwrap();
+    assert!(p.text().contains("listen = 10.8.0.2:50000") && !p.text().contains("upnp = no"), "{}", p.text());
+}
+
 #[test]
 fn bad_line_takes_default() {
     let p = page(
@@ -708,7 +782,7 @@ fn reset_preload_is_usual() {
 fn empty_file_is_not_taken() {
     let p = page("[network]\nproxy = socks5://h:1\n");
     let write = |t: &str| fs::write(p.dir.join(NAME), t).unwrap();
-    for empty in ["", "\u{feff}\r\n"] {
+    for empty in ["", "\u{feff}\r\n", "\0\0\0"] {
         write(empty);
         assert!(p.c.poll().unwrap()[0].contains("файл пуст"));
         assert!(p.c.now().engine().proxy.is_some());
@@ -719,6 +793,11 @@ fn empty_file_is_not_taken() {
         }
         assert_eq!(p.text(), empty);
     }
+    // настроек и не было, а теперь одни нули: в новый файл они не попадают
+    let bare = page("# моё\n");
+    fs::write(bare.dir.join(NAME), "\0\0").unwrap();
+    bare.save(&[("peers.dht", "no")]);
+    assert_eq!(bare.text().matches('\0').count(), 0);
     write("[network]\nproxy = socks5://other:12\n");
     p.c.poll().unwrap();
     assert_eq!(p.c.now().text("network.proxy"), "socks5://other:12");
@@ -730,7 +809,7 @@ fn empty_file_is_not_taken() {
 #[test]
 fn empty_file_becomes_sample() {
     let near = |p: &Page, end: &str| fs::read_to_string(p.dir.join(format!("{NAME}{end}"))).unwrap();
-    for empty in ["", " \r\n", "\u{feff}\n"] {
+    for empty in ["", " \r\n", "\u{feff}\n", "\0\0\0"] {
         let dir = folder();
         fs::write(dir.join(NAME), empty).unwrap();
         fs::write(dir.join("torrserver.conf.bak"), "[password]\npassword = тайна\n").unwrap();
@@ -753,7 +832,7 @@ fn empty_file_becomes_sample() {
 /// Образец не пишется туда, где файла нет, где в нём что-то есть и где менять настройки запрещено.
 #[test]
 fn sample_only_for_empty() {
-    for text in ["# моё\n", "[peers]\ndht = no\n", "\0\0\0"] {
+    for text in ["# моё\n", "[peers]\ndht = no\n", "\0# моё\0"] {
         let p = page(text);
         assert_eq!((p.c.refill(EXAMPLE), p.text().as_str()), (None, text));
     }
@@ -832,6 +911,116 @@ fn empty_file_gets_last_settings() {
     assert!(p.c.refill(EXAMPLE).unwrap().contains("образец") && p.text() == EXAMPLE);
 }
 
+/// Внезапное выключение оставляет и файл из одних нулей: это тот же пустой файл.
+#[test]
+fn zeros_get_last_settings() {
+    let mut p = page("[password]\npassword = п\n[network]\nproxy = socks5://h:1\n");
+    p.c.keep_last();
+    let was = p.text();
+    fs::write(p.dir.join(NAME), vec![0; was.len()]).unwrap();
+    p.again();
+    assert!(p.c.now().module("password") && p.c.now().engine().proxy.is_some() && p.c.problems().is_empty());
+    assert!(p.c.refill(EXAMPLE).unwrap().contains("последние рабочие") && p.text() == was);
+}
+
+/// Файл, оборванный внезапным выключением, действует как есть (его мог укоротить и человек), но целый
+/// остаётся рядом, и об этом сказано.
+#[test]
+fn cut_file_keeps_the_whole_one() {
+    let whole = "[peers]\ndht = no\n[cache]\nsize = 45 GB\n# пояснение\n[password]\npassword = тайна\n";
+    let before = |p: &Page| fs::read_to_string(p.dir.join("torrserver.conf.before"));
+    let last = |p: &Page| fs::read_to_string(p.dir.join("torrserver.conf.last")).unwrap();
+    let mid = whole.find("ояснение").unwrap() + 1; // посреди русской буквы
+    for cut in [whole.find("45").unwrap() + 1, mid, whole.find("[password]").unwrap()] {
+        let mut p = page(whole);
+        p.c.keep_last();
+        fs::write(p.dir.join(NAME), &whole.as_bytes()[..cut]).unwrap();
+        for _ in 0..2 {
+            p.again();
+            p.c.keep_last();
+            assert_eq!(before(&p).unwrap(), whole, "{cut}");
+            let told = p.c.problems().join("\n");
+            assert!(
+                told.contains("torrserver.conf.before") && told.contains("Пароль") && !told.contains("тайна"),
+                "и после перезапуска: {told}"
+            );
+        }
+        // второй обрыв не затирает целую копию оборванной
+        fs::write(p.dir.join(NAME), &whole.as_bytes()[..17]).unwrap();
+        p.again();
+        p.c.keep_last();
+        assert_eq!((before(&p).unwrap().as_str(), last(&p).as_str()), (whole, &whole[..17]));
+        let told = p.c.problems().join("\n");
+        assert!(told.contains("torrserver.conf.before") && told.contains("Пароль") && !told.contains("тайна"), "{told}");
+        p.save(&[("peers.pex", "no")]);
+        assert!(p.c.problems().is_empty(), "правку приняли — напоминать не о чем");
+    }
+    // пароль был в пропавшей части: об этом сказано прямо; то же и при обрыве на ходу
+    let p = page(whole);
+    p.c.keep_last();
+    fs::write(p.dir.join(NAME), &whole[..whole.find("[password]").unwrap()]).unwrap();
+    let notes = p.c.poll().unwrap().join("\n");
+    assert!(notes.contains("Пароль") && notes.contains("torrserver.conf.before") && !notes.contains("тайна"), "{notes}");
+    assert_eq!(before(&p).unwrap(), whole);
+    // пропавшие строки, без которых сервер вышел бы в сеть иначе, названы, но без значений
+    let p = page("[peers]\ndht = no\n[network]\nproxy = socks5://u:тайна@h:1\nlisten = 10.0.0.5:0\n");
+    p.c.keep_last();
+    fs::write(p.dir.join(NAME), "[peers]\ndht = no\n").unwrap();
+    let notes = p.c.poll().unwrap().join("\n");
+    assert!(notes.contains("network.listen, network.proxy") && !notes.contains("тайна"), "{notes}");
+    // сохранить целую не вышло: последнюю рабочую не затираем
+    let mut p = page(whole);
+    p.c.keep_last();
+    fs::create_dir_all(p.dir.join("torrserver.conf.before.tmp/x")).unwrap();
+    fs::write(p.dir.join(NAME), &whole[..17]).unwrap();
+    p.again();
+    p.c.keep_last();
+    assert_eq!(last(&p), whole);
+    // обычная правка и пропавшее в конце пояснение — не обрыв
+    for new in ["[peers]\ndht = yes\n", "[peers]\ndht = no\n[cache]\nsize = 45 GB\n# поя"] {
+        let mut p = page(&whole[..whole.find("[password]").unwrap()]);
+        p.c.keep_last();
+        fs::write(p.dir.join(NAME), new).unwrap();
+        p.again();
+        p.c.keep_last();
+        assert!(before(&p).is_err() && last(&p) == new && p.c.problems().is_empty(), "{new}");
+    }
+}
+
+/// Приложение прислало не все поля: строки файла, о которых оно промолчало, действуют дальше.
+#[test]
+fn partial_settings_leave_the_file_alone() {
+    let folder = full("кэш-проба");
+    let p = page(&format!(
+        "[peers]\nupnp = no\ndht = no\n[cache]\nplace = disk\npath = {folder}\nsize = 2 GB\n[speed]\nupload = 50 Mbit\nmax = 300 Mbit\n"
+    ));
+    let send = |v: Value| p.c.set_old(v).unwrap();
+    let was = p.c.old(true);
+    send(serde_json::json!({"DownloadRateLimit": 1000, "disabledht": null}));
+    let mut want = was.clone();
+    want["DownloadRateLimit"] = 1000.into();
+    let same = |a: &Value, b: &Value| {
+        for k in ["DisableUPNP", "DisableDHT", "UseDisk", "TorrentsSavePath", "CacheSize", "UploadRateLimit", "DownloadRateLimit"] {
+            assert_eq!(a[k], b[k], "{k}");
+        }
+    };
+    same(&p.c.old(true), &want);
+    // прежняя временная правка остаётся, кэш на диске не уходит в память без пути
+    send(serde_json::json!({"uploadratelimit": 7, "UseDisk": true}));
+    want["UploadRateLimit"] = 7.into();
+    same(&p.c.old(true), &want);
+    // названное приложением действует, как и раньше
+    send(serde_json::json!({"DisableUPNP": false}));
+    want["DisableUPNP"] = false.into();
+    same(&p.c.old(true), &want);
+    // чего нет в файле, по-прежнему считается нулём, как у TorrServer
+    assert_eq!(p.c.old(true)["DisablePEX"], false);
+    assert_eq!(p.c.old(true)["EnableLPD"], false);
+    // полный ответ всё возвращает
+    send(was.clone());
+    same(&p.c.old(true), &was);
+}
+
 /// Копия не бывает старее того, что действует, и не портится негодным файлом.
 #[test]
 fn last_copy_is_never_stale() {
@@ -840,9 +1029,10 @@ fn last_copy_is_never_stale() {
     p.save(&[("peers.dht", "no")]);
     p.c.keep_last(); // запуск закончился позже правки
     assert_eq!(fs::read_to_string(&path).unwrap(), p.text());
-    for bad in ["# всё одной строкой\r[server]\r", "\0\0"] {
+    for (bad, why) in [("# всё одной строкой\r[server]\r", "не прочитана"), ("[server]\0\0", "не прочитана"), ("\0\0", "файл пуст")]
+    {
         fs::write(p.dir.join(NAME), bad).unwrap();
-        assert!(p.c.poll().unwrap()[0].contains("не прочитана"));
+        assert!(p.c.poll().unwrap()[0].contains(why));
         assert!(fs::read_to_string(&path).unwrap().contains("dht = no"));
     }
     // запись не удалась: на месте временного файла папка

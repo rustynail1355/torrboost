@@ -219,6 +219,10 @@ pub trait Engine: Send + Sync {
 
     /// Порт, на котором ждём пиров.
     fn port(&self) -> u16;
+    /// Как у нас дела с сетью. Спрашивает роутер заново, поэтому, в отличие от остальных, отвечает до 15 секунд.
+    fn health(&self) -> Option<Health> {
+        None
+    }
     fn peers(&self, hash: Hash) -> Option<Vec<Peer>>;
     fn cache(&self, hash: Hash) -> Option<Cache>;
 
@@ -226,6 +230,49 @@ pub trait Engine: Send + Sync {
     fn configure(&self, set: &Settings) -> Result<bool>;
     /// Закрывает всё и записывает то, что нужно записать. После возврата нет ни потоков, ни портов.
     fn stop(&self);
+}
+
+/// Чем закончилась просьба к роутеру открыть порт.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Router {
+    /// Не просим: выключено в настройках, пиры идут через прокси или порт открыт только этой машине.
+    #[default]
+    Off,
+    /// Ещё не ответил.
+    Asking,
+    /// Не нашёлся.
+    Silent,
+    /// Не нужен: адрес из интернета у самой машины.
+    Direct,
+    /// Не открыл хотя бы один протокол; дальше — почему.
+    Refused(String),
+    /// Открыл: каким способом и под каким адресом виден он сам, если сказал.
+    Open { by: &'static str, wan: Option<IpAddr> },
+}
+
+/// Связь качалки с миром, для кнопки «Проверить». Здесь только то, что видно изнутри; выводы делает сервер.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Health {
+    /// Порт для пиров на этой машине.
+    pub port: u16,
+    /// Он же снаружи: роутер мог дать другой.
+    pub outer: u16,
+    pub router: Router,
+    /// Сколько подключений TCP пришло с адресов IPv4 интернета и сколько секунд назад было последнее. Это и есть
+    /// доказательство, что порт открыт. Роутер закрыл порт — счёт начинается заново.
+    pub incoming: u64,
+    pub quiet: u64,
+    pub dht: bool,
+    /// Сколько узлов DHT ответили в последнем законченном поиске; `None` — такого ещё не было.
+    pub nodes: Option<usize>,
+    pub searching: bool,
+    /// Трекеры открытых раздач: ответили, не ответили, ещё ждём.
+    pub trackers: [usize; 3],
+    /// Папка кэша, какой её взяла качалка; `None` — кэш в памяти.
+    pub cache_dir: Option<std::path::PathBuf>,
+    pub cache_size: u64,
+    /// Сколько байт кэша лежит на диске.
+    pub cached: u64,
 }
 
 /// Настройки качалки. Разбор `torrserver.conf` и `settings.json` — дело сервера.
@@ -271,6 +318,8 @@ pub struct Settings {
     pub encrypt: bool,
     /// Пиру, который позвонил сам и умеет и с шифром, и без, отвечать с шифром.
     pub encrypt_incoming: bool,
+    /// Самим звонить сначала без шифра, а с шифром — тем, кто так не принял.
+    pub plain_first: bool,
     pub trackers: Trackers,
     pub default_trackers: Vec<String>,
     pub trackers_list: TrackersList,
@@ -487,6 +536,7 @@ impl Default for Settings {
             upnp: true,
             encrypt: false,
             encrypt_incoming: false,
+            plain_first: true,
             trackers: Trackers::Add,
             default_trackers: vec![],
             trackers_list: TrackersList::Auto,

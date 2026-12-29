@@ -4,6 +4,7 @@
 use crate::answers::Answers;
 use crate::api::Tor;
 use crate::blocked::Blocked;
+use crate::cipher::Cipher;
 use crate::disk::{self, Old, Shared, lock};
 use crate::find::{Me, Net as Outside, Road, Trust};
 use crate::list::List;
@@ -20,13 +21,14 @@ use crate::search::{Helpers, Mail, Search};
 use crate::strain::Strain;
 use crate::swarm::{Swarm, erase};
 use crate::utp::{Act, Utp};
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
-use ts_contract::{Hash, Peer as PeerInfo, Settings, Trackers};
+use ts_contract::{Hash, Health, Peer as PeerInfo, Router, Settings, Trackers};
 use ts_sys::net::{BATCH, Event, Poll, Socket, Udp, accept};
 
 const UDP: u64 = u64::MAX;
@@ -75,6 +77,13 @@ pub enum Cmd {
     },
     Configure(Box<Settings>),
     Peers(Hash, Sender<Vec<PeerInfo>>),
+    /// Порт, под которым нас видно снаружи.
+    Outer(u16),
+    /// Роутер спрашиваем заново: пока он не ответил, порт снаружи снова наш.
+    Afresh,
+    /// Роутер порт больше не держит.
+    Shut,
+    Health(Sender<Health>),
     Stop,
 }
 
@@ -87,6 +96,7 @@ pub struct Wire {
     /// Живые узлы DHT, общие для всех раздач.
     pub nodes: Shelf,
     pub proxy: Option<Arc<Proxy>>,
+    pub cipher: Cipher,
     owner: Vec<u64>, // соединение uTP → номер
     pub set: Settings,
     /// С кем нельзя иметь дела.
@@ -110,9 +120,16 @@ pub struct Wire {
     pub start: usize,
     /// Отдавать, не глядя, сколько отдали нам: для проверок.
     pub generous: bool,
+    /// Раньше этого времени о пропавшем адресе больше не пишем.
+    t_address: u64,
 }
 
 impl Wire {
+    /// Адрес, назначенный для пиров, если он не «любой»: [`ts_sys::net::source`].
+    pub fn ours(&self) -> Option<IpAddr> {
+        self.set.listen.map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
+    }
+
     pub fn own(&mut self, c: usize, id: u64) {
         if self.owner.len() <= c {
             self.owner.resize(c + 1, 0);
@@ -124,6 +141,14 @@ impl Wire {
         match v {
             Via::Utp(c) => self.utp.close(c, self.now),
             Via::Tcp(s) => self.poll.del(&s),
+        }
+    }
+
+    /// Назначенного для пиров адреса на машине нет, например отключился VPN. В журнал — не чаще раза в минуту.
+    pub fn no_address(&mut self) {
+        if let Some(ip) = self.ours().filter(|_| self.now >= self.t_address) {
+            self.t_address = self.now + 60 * SEC;
+            crate::log!("адреса {ip} из [network] listen на этой машине сейчас нет: пирам не звоню, пробую дальше");
         }
     }
 
@@ -141,7 +166,10 @@ impl Wire {
                 match s.write(&p.out) {
                     Ok(n) => drop(p.out.drain(..n)),
                     Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => p.dead = true,
+                    Err(e) => {
+                        p.dead = true;
+                        p.lost |= no_road(&e);
+                    }
                 }
                 p.dead |= p.out.len() > BEHIND;
                 if !p.out.is_empty() {
@@ -152,11 +180,25 @@ impl Wire {
     }
 }
 
+/// Так система закрывает соединение, когда отправленное до другой стороны не доходит.
+fn no_road(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable)
+}
+
 pub struct Net {
     pub w: Wire,
     udp: Udp,
     listen: Socket,
     id: [u8; 20],
+    /// Порт, под которым нас видно снаружи: роутер мог дать другой. Его называем трекерам, DHT и пирам, а соседям по
+    /// дому — настоящий.
+    outer: u16,
+    /// Какой из них уже назван открытыми раздачами и когда можно назвать следующий.
+    told: u16,
+    t_tell: u64,
+    /// Подключений TCP из интернета, пока роутер не менялся, и когда было последнее.
+    incoming: u64,
+    t_incoming: u64,
     node: Answers,
     guests: Vec<Option<Guest>>,
     swarms: Vec<Option<Swarm>>,
@@ -267,6 +309,7 @@ impl Net {
             helpers: Helpers::default(),
             nodes,
             proxy,
+            cipher: Cipher::new(),
             owner: vec![],
             set,
             blocked,
@@ -281,13 +324,20 @@ impl Net {
             resized: false,
             start,
             generous: false,
+            t_address: 0,
         };
         let (guests, swarms) = (vec![], vec![]);
+        let port = udp.port();
         let mut net = Net {
             w,
             udp,
             listen,
             id: me,
+            outer: port,
+            told: port,
+            t_tell: 0,
+            incoming: 0,
+            t_incoming: 0,
             node: Answers::new(),
             guests,
             swarms,
@@ -326,12 +376,13 @@ impl Net {
     }
 
     fn renew(self, keep: bool, pause: u64, tune: fn(&mut Net)) -> Net {
-        let Net { w, udp, listen, cmds, swarms, .. } = self;
+        let Net { w, udp, listen, cmds, swarms, outer, incoming, t_incoming, .. } = self;
         let keep: Vec<_> = swarms.into_iter().flatten().filter_map(|s| s.abandon(keep)).collect();
         let set = w.set.clone();
         std::thread::sleep(Duration::from_micros(pause)); // раздачи уже закрыты: плееры не ждут зря
         drop(w); // вместе со старой очередью событий: порты сейчас попадут в новую
         let mut net = Net::new(set, listen, udp, cmds).expect("новая очередь событий сети");
+        (net.outer, net.told, net.incoming, net.t_incoming) = (outer, outer, incoming, t_incoming);
         tune(&mut net);
         keep.into_iter().for_each(|(tor, sh, peers)| net.add(tor, sh, peers));
         net
@@ -416,7 +467,7 @@ impl Net {
         }
         self.w.utp.flush(&mut self.udp, self.w.now);
         if let Some(p) = &self.w.set.peers_file {
-            self.w.mem.save(p, &self.w.nodes);
+            self.w.mem.finish(p, &self.w.nodes);
         }
         if self.w.set.clear_on_stop {
             // Сначала все убираем в сторону: не успеем стереть — сотрёт следующий запуск.
@@ -433,6 +484,15 @@ impl Net {
     fn command(&mut self, c: Cmd) -> bool {
         match c {
             Cmd::Stop => return false,
+            Cmd::Outer(p) => self.outer = p,
+            Cmd::Afresh => {
+                self.outer = self.udp.port();
+                self.incoming = 0;
+                // Новый ответ придёт через секунды, и порт в нём чаще прежний: не объявляем дважды.
+                self.t_tell = self.w.now + ANSWER;
+            }
+            Cmd::Shut => self.incoming = 0,
+            Cmd::Health(tx) => drop(tx.send(self.health())),
             Cmd::Configure(set) => {
                 // Есть ли IPv6 в системе, решено при запуске.
                 let was = self.w.set.clone();
@@ -459,22 +519,11 @@ impl Net {
                         .for_each(|i| self.dead(i as u64));
                     each(&mut self.swarms, |s| s.drop_utp());
                 }
-                if was.encrypt != self.w.set.encrypt {
-                    each(&mut self.swarms, |s| s.demand(self.w.set.encrypt));
+                if (was.encrypt, was.plain_first) != (self.w.set.encrypt, self.w.set.plain_first) {
+                    each(&mut self.swarms, |s| s.demand(self.w.set.encrypt, self.w.set.plain_first));
                 }
                 if (&was.proxy, was.dht) != (&self.w.set.proxy, self.w.set.dht) {
-                    for i in 0..self.swarms.len() {
-                        let Some((ih, tor)) = self.swarms[i].as_ref().map(|s| (s.cx.ih, s.tor.clone())) else { continue };
-                        let me = self.me(ih);
-                        let public = me.public.clone();
-                        let mut search = Search::new(me, self.w.helpers.clone(), self.w.set.dht);
-                        search.ask(&self.trackers(&lock(&tor.trackers)), Trust::Torrent);
-                        search.own(&lock(&tor.trackers));
-                        search.ask(&self.list.get(&self.w.set), Trust::List);
-                        if let Some(s) = &mut self.swarms[i] {
-                            (s.search, s.cx.public) = (search, public);
-                        }
-                    }
+                    self.search_again();
                 }
                 // Общие трекеры могли включить только что; уже известные раздача пропустит.
                 let list = self.list.get(&self.w.set);
@@ -568,10 +617,16 @@ impl Net {
         let set = &self.w.set;
         let public = crate::find::public(set);
         let net = Outside { own_port: set.own_port, v6: set.ipv6 };
-        let road = Road { proxy: self.w.proxy.clone(), blocked: self.w.blocked.clone(), public: public.clone(), ..Road::default() };
+        let road = Road {
+            proxy: self.w.proxy.clone(),
+            blocked: self.w.blocked.clone(),
+            public: public.clone(),
+            ours: self.w.ours(),
+            ..Road::default()
+        };
         // За прокси свой адрес не называем: ради этого его и ставят.
         let public = if self.hidden() { vec![] } else { public };
-        Me { ih, id: self.id, port: self.udp.port(), node: self.node.id, net, road, public, nodes: self.w.nodes.clone() }
+        Me { ih, id: self.id, port: self.outer, port6: self.udp.port(), node: self.node.id, net, road, public, nodes: self.w.nodes.clone() }
     }
 
     fn open(&mut self, tor: Arc<Tor>, sh: Arc<Shared>, peers: Vec<SocketAddr>) {
@@ -595,6 +650,50 @@ impl Net {
         #[cfg(test)]
         if self.swarms[slot].as_ref().is_some_and(|s| crate::tests::fall(s.cx.port, s.cx.ih, &["открытие"]).is_some()) {
             panic!("сбой при открытии для проверки");
+        }
+    }
+
+    /// Искать и объявлять себя заново: сменились дорога или порт снаружи.
+    fn search_again(&mut self) {
+        self.told = self.outer;
+        for i in 0..self.swarms.len() {
+            let Some((ih, tor)) = self.swarms[i].as_ref().map(|s| (s.cx.ih, s.tor.clone())) else { continue };
+            let me = self.me(ih);
+            let (public, port) = (me.public.clone(), me.port);
+            let mut search = Search::new(me, self.w.helpers.clone(), self.w.set.dht);
+            search.ask(&self.trackers(&lock(&tor.trackers)), Trust::Torrent);
+            search.own(&lock(&tor.trackers));
+            search.ask(&self.list.get(&self.w.set), Trust::List);
+            if let Some(s) = &mut self.swarms[i] {
+                search.private = s.search.private;
+                (s.search, s.cx.public, s.cx.port) = (search, public, port);
+            }
+        }
+    }
+
+    /// То, что о связи с миром знает сетевой поток.
+    fn health(&self) -> Health {
+        let mut seen: HashMap<&str, Option<bool>> = HashMap::new();
+        for (url, r) in whole(&self.swarms).flat_map(|s| s.search.health()) {
+            // У одного трекера адресов бывает два, а раздач много: ответил хоть раз — отвечает, ещё ждём — не молчит.
+            let was = seen.entry(url).or_insert(r);
+            *was = if [*was, r].contains(&Some(true)) { Some(true) } else { was.and(r) };
+        }
+        let count = |want| seen.values().filter(|r| **r == want).count();
+        let live: u64 = whole(&self.swarms).map(|s| s.held()).sum();
+        Health {
+            port: self.udp.port(),
+            outer: self.outer,
+            router: Router::Off,
+            incoming: self.incoming,
+            quiet: self.w.now.saturating_sub(self.t_incoming) / SEC,
+            dht: self.w.set.dht,
+            nodes: lock(&self.w.nodes).answered.into_iter().flatten().max(),
+            searching: self.w.set.dht && whole(&self.swarms).any(|s| s.search.searching()),
+            trackers: [Some(true), Some(false), None].map(count),
+            cache_dir: self.w.set.cache_dir.clone(),
+            cache_size: self.w.set.cache_size,
+            cached: live + self.old.iter().map(|o| o.size).sum::<u64>(),
         }
     }
 
@@ -673,6 +772,11 @@ impl Net {
     fn accept(&mut self) {
         for _ in 0..16 {
             let Some((s, from)) = accept(&self.listen) else { return };
+            // По IPv6 роутер портов не подменяет, а пакеты uTP могли прийти в ответ на наши: они ничего не доказывают.
+            let far = ts_sys::net::plain(from).ip();
+            if far.is_ipv4() && !crate::find::home(far) {
+                (self.incoming, self.t_incoming) = (self.incoming + 1, now());
+            }
             if !self.w.set.tcp
                 || self.hidden()
                 || from.is_ipv6() && !self.w.set.ipv6
@@ -721,7 +825,9 @@ impl Net {
                 if !e.read {
                     return;
                 }
-                c.read(big)
+                let n = c.read(big);
+                p.lost |= n.as_ref().is_err_and(no_road);
+                n
             }
         };
         match n {
@@ -791,6 +897,11 @@ impl Net {
         if self.list.step(&self.w.set, &self.w.proxy, &self.w.helpers, now) {
             let list = self.list.get(&self.w.set);
             each(&mut self.swarms, |s| s.search.ask(&list, Trust::List));
+        }
+        // Шлюз, который меняет порт без конца, не должен заставить нас без конца спрашивать трекеры.
+        if self.outer != self.told && now >= self.t_tell {
+            self.t_tell = now + TELL;
+            self.search_again();
         }
         if now - self.t_load >= SEC {
             self.t_load = now;
@@ -904,6 +1015,11 @@ impl Net {
         }
     }
 }
+
+/// Новый порт снаружи объявляем открытым раздачам не чаще.
+const TELL: u64 = 300 * SEC;
+/// Столько ждём роутер после смены настроек.
+const ANSWER: u64 = 20 * SEC;
 
 /// При остановке стираем кэш не дольше: система ждёт выхода программы.
 const CLEAR: u64 = 5 * SEC;

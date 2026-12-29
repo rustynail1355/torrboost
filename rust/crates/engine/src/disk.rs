@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*, fence};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub type Buf = Box<[u8; BLOCK]>;
 
@@ -128,9 +129,16 @@ enum Group {
     Whole(Arc<[u8]>),
 }
 
-/// Одной памятью то, что пришло по частям.
-fn join(parts: &[Arc<[u8]>]) -> Arc<[u8]> {
-    let mut all: Arc<[u8]> = std::iter::repeat_n(0, parts.iter().map(|p| p.len()).sum()).collect();
+/// Столько памяти вытесненных групп держим для следующих, по одной на группу: 16 МБ. Новую система выдаёт страницами
+/// по 4 КБ и каждую обнуляет: это стоило столько же, сколько само копирование.
+const SPARE: usize = 64;
+/// Новых блоков нет столько времени — запас возвращаем системе.
+const SPARE_IDLE: Duration = Duration::from_secs(5);
+
+/// Одной памятью то, что пришло по частям; `old` — память из запаса.
+fn join(parts: &[Arc<[u8]>], old: Option<Arc<[u8]>>) -> Arc<[u8]> {
+    let len = parts.iter().map(|p| p.len()).sum();
+    let mut all = old.filter(|a| a.len() == len).unwrap_or_else(|| std::iter::repeat_n(0, len).collect());
     if let Some(mut to) = Arc::get_mut(&mut all) {
         for p in parts {
             let (a, b) = to.split_at_mut(p.len());
@@ -184,6 +192,8 @@ pub struct Shared {
     pub lost: Mutex<Vec<usize>>,
     /// Кэш в памяти: блоки по кускам.
     mem: Mutex<HashMap<u32, Vec<Group>>>,
+    /// Память вытесненных групп, которую уже никто не читает.
+    spare: Mutex<Vec<Arc<[u8]>>>,
 }
 
 impl Shared {
@@ -214,6 +224,7 @@ impl Shared {
             given: AtomicU64::new(0),
             lost: Mutex::default(),
             mem: Mutex::default(),
+            spare: Mutex::default(),
         }
     }
 
@@ -300,7 +311,8 @@ impl Shared {
             }
             v.iter().flatten().cloned().collect()
         };
-        let whole = Group::Whole(join(&ready));
+        let old = if ready.len() == GROUP { lock(&self.spare).pop() } else { None };
+        let whole = Group::Whole(join(&ready, old));
         if let Some(all) = lock(&self.mem).get_mut(&(p as u32)) {
             all[g] = whole;
         }
@@ -418,7 +430,16 @@ impl Shared {
         }
         self.tries[p].fetch_add(1, AcqRel);
         if self.dir.is_none() {
-            lock(&self.mem).remove(&(p as u32));
+            let gone = lock(&self.mem).remove(&(p as u32));
+            if self.closed.load(Acquire) {
+                return;
+            }
+            // Группу, которую ещё отправляют плееру, не трогаем: она освободится сама.
+            let whole = gone.into_iter().flatten().filter_map(|g| if let Group::Whole(a) = g { Some(a) } else { None });
+            let free = whole.filter_map(|mut a| Arc::get_mut(&mut a).is_some_and(|b| b.len() == GROUP * BLOCK).then_some(a));
+            let mut spare = lock(&self.spare);
+            let room = SPARE - spare.len();
+            spare.extend(free.take(room));
             return;
         }
         let _ = std::fs::remove_file(part);
@@ -427,7 +448,7 @@ impl Shared {
     }
 
     /// Ждать, пока что-нибудь изменится, но не дольше `d`. `ready` проверяется под замком.
-    pub fn sleep(&self, d: std::time::Duration, ready: impl Fn() -> bool) {
+    pub fn sleep(&self, d: Duration, ready: impl Fn() -> bool) {
         let g = lock(&self.lock);
         fence(SeqCst);
         if !ready() {
@@ -443,6 +464,7 @@ impl Shared {
     /// Раздача закрыта: кэш в памяти не должен ждать, пока уйдёт плеер, который стоит на паузе.
     pub fn empty(&self) {
         lock(&self.mem).clear();
+        lock(&self.spare).clear();
     }
 
     pub fn close(&self) {
@@ -675,7 +697,7 @@ pub struct Ask {
 pub enum Out {
     Checked(Checked),
     Read(Ask, Vec<u8>),
-    Duration(u64, Option<f64>),
+    Duration(u64, Option<crate::pace::Head>),
     /// Кусок записать не удалось. `Job::Drop` в ответ обязателен: до него блоки куска не принимаются.
     Failed(usize, io::Error),
 }
@@ -704,20 +726,32 @@ struct Disk<'a> {
 /// Поток диска: живёт, пока сеть держит другой конец очереди.
 pub fn run(sh: Arc<Shared>, rx: Receiver<Job>, tx: Sender<Out>) {
     let mut d = Disk { sh: &sh, tx, parts: HashMap::new(), broken: HashSet::new(), failed: HashSet::new(), free: vec![] };
+    let mut fresh = Instant::now(); // когда пришли последние блоки
     loop {
         // Пока в кэше есть сомнительные куски, свободное время уходит на те, что впереди плеера.
         let job = match rx.try_recv() {
             Err(TryRecvError::Empty) if sh.check_ahead() => continue,
-            Err(TryRecvError::Empty) if sh.doubts() => match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+            Err(TryRecvError::Empty) if sh.doubts() => match rx.recv_timeout(Duration::from_secs(1)) {
                 Err(RecvTimeoutError::Timeout) => continue,
                 r => r.ok(),
             },
+            Err(TryRecvError::Empty) if !lock(&sh.spare).is_empty() => {
+                // От просьб пиров срок не продлевается: им запас не нужен.
+                match rx.recv_timeout(SPARE_IDLE.saturating_sub(fresh.elapsed())) {
+                    Err(RecvTimeoutError::Timeout) => {
+                        *lock(&sh.spare) = vec![];
+                        continue;
+                    }
+                    r => r.ok(),
+                }
+            }
             Err(TryRecvError::Empty) => rx.recv().ok(),
             r => r.ok(),
         };
         let Some(job) = job else { return };
         match job {
             Job::Blocks(v) => {
+                fresh = Instant::now();
                 for b in v {
                     sh.unsaved.fetch_sub(1, Relaxed);
                     // Раздачу закрывают: ждать записи очереди некому, а сеть ждёт нас.
@@ -744,7 +778,7 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Job>, tx: Sender<Out>) {
                 continue;
             }
             Job::Duration(at, len) => {
-                let _ = d.tx.send(Out::Duration(at, sh.head(at, len).ok().and_then(|b| crate::pace::duration(&b))));
+                let _ = d.tx.send(Out::Duration(at, sh.head(at, len).ok().and_then(|b| crate::pace::head(&b))));
                 continue;
             }
             #[cfg(test)]
@@ -849,8 +883,8 @@ mod tests {
         let sum = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, &good);
         let layout =
             || Layout { hashes: sum.as_ref().repeat(4), piece_len: BLOCK as u64, total: 4 * BLOCK as u64, ..Layout::empty(String::new()) };
-        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000);
-        let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(9999);
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1000);
+        let ahead = std::time::SystemTime::now() + Duration::from_secs(9999);
         for (p, data, time) in
             [(0, &vec![0; BLOCK], Some(old)), (1, &good, Some(old)), (2, &vec![0; BLOCK], None), (3, &vec![0; BLOCK], Some(ahead))]
         {
@@ -887,6 +921,38 @@ mod tests {
         again.close();
         assert!(!again.check_ahead() && again.sound(2).is_err() && again.doubt[2].load(Acquire) == UNSURE);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Память вытесненного куска достаётся следующему, но не раньше, чем её дочитает плеер, и не навсегда.
+    #[test]
+    fn memory_of_gone_pieces_is_used_again() {
+        let size = GROUP * BLOCK;
+        let layout = Layout { hashes: vec![0; 60], piece_len: size as u64, total: 3 * size as u64, ..Layout::empty(String::new()) };
+        let sh = Shared::new(None, layout, vec![].into());
+        let fill = |p: usize| {
+            (0..GROUP as u32).for_each(|block| {
+                sh.remember(p, &Block { piece: p as u32, block, len: BLOCK as u32, buf: Box::new([(p * 100) as u8 + block as u8; BLOCK]) })
+            });
+            let all = sh.block(p, 0).unwrap().0;
+            assert!(all.len() == size && all.chunks(BLOCK).zip(0..).all(|(b, i)| b.iter().all(|x| *x == (p * 100) as u8 + i)));
+            all
+        };
+        let spare = || lock(&sh.spare).len();
+        let was = fill(0).as_ptr();
+        sh.forget(0);
+        assert_eq!(spare(), 1);
+        let playing = fill(1);
+        assert!(playing.as_ptr() == was && spare() == 0);
+        sh.forget(1);
+        assert!(spare() == 0 && fill(2).as_ptr() != was && playing[0] == 100, "её ещё отправляют плееру");
+        sh.forget(2);
+        assert_eq!(spare(), 1);
+        sh.empty();
+        assert_eq!(spare(), 0);
+        fill(0);
+        sh.close();
+        sh.forget(0);
+        assert_eq!(spare(), 0, "раздача закрыта — запас не нужен");
     }
 
     /// Кусок вытеснили и качают заново, а просьба пира о нём ещё в очереди: непроверенное чужому не отдаём.

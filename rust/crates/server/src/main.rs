@@ -6,6 +6,7 @@ mod absent;
 mod app;
 mod ask;
 mod cache;
+mod check;
 mod gate;
 mod guard;
 mod home;
@@ -23,6 +24,7 @@ mod status;
 mod stranger;
 mod stream;
 mod torrs;
+mod tray;
 mod upload;
 mod version;
 mod viewed;
@@ -45,12 +47,14 @@ struct Args {
     stay: bool,
     /// Открыть страницу в браузере этого компьютера.
     ui: bool,
+    /// Значок рядом с часами вместо чёрного окна; `None` — решаем по тому, как запустили.
+    tray: Option<bool>,
     /// Строки файла настроек, заданные ключами: они главнее файла.
     flags: Vec<(&'static str, String)>,
 }
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { path: ".".into(), reset: false, stay: false, ui: false, flags: vec![] };
+    let mut a = Args { path: ".".into(), reset: false, stay: false, ui: false, tray: None, flags: vec![] };
     // Переменной, как у TorrServer: ключ бота в командной строке виден всем в списке процессов.
     if let Ok(t) = std::env::var("TS_TELEGRAM_TOKEN")
         && !t.is_empty()
@@ -126,9 +130,10 @@ fn args() -> Result<Args, String> {
             "--searchwa" | "-s" => flag("password.open_search", plain?),
             "--dontkill" | "-k" => a.stay = plain? == "yes",
             "--ui" | "-u" => a.ui = plain? == "yes",
+            "--tray" if ts_sys::tray::HAS => a.tray = Some(plain? == "yes"),
             "--help" | "-h" => {
                 println!("{}", version::NAME);
-                absent::help(HELP).for_each(|l| println!("{l}"));
+                absent::help(HELP).filter(|l| ts_sys::tray::HAS || !l.contains("--tray")).for_each(|l| println!("{l}"));
                 std::process::exit(0);
             }
             "--as-torrserver" => flag("server.as_torrserver", plain?),
@@ -164,6 +169,7 @@ const HELP: &str = "\
   -r, --rdb                только чтение: ни раздачи, ни настройки не записывать
   -k, --dontkill           не останавливаться по сигналу системы, только по адресу /shutdown
   -u, --ui                 открыть страницу в браузере
+      --tray               значок рядом с часами вместо этого окна; двойной щелчок по программе делает то же, --tray=no — нет
   -l, --logpath ФАЙЛ       файл журнала
   -w, --weblogpath ФАЙЛ    файл запросов
   -t, --torrentsdir ПАПКА  добавлять раздачи из файлов .torrent в этой папке
@@ -218,6 +224,9 @@ fn main() -> ExitCode {
         }
     }
     ts_sys::log::flush(Duration::from_secs(2));
+    if let Err(e) = &r {
+        tray::complain(e);
+    }
     if r.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
@@ -242,7 +251,11 @@ const PORT_WAIT: Duration = Duration::from_secs(5);
 const STOP_MAX: Duration = Duration::from_secs(20);
 
 fn run() -> Result<(), String> {
-    let a = args()?;
+    let mut a = args()?;
+    // Двойной щелчок ключей не передаёт. Значок Windows сперва прячет, поэтому показываем и страницу.
+    if a.tray.is_none() && std::env::args_os().len() == 1 && ts_sys::tray::clicked() {
+        (a.tray, a.ui) = (Some(true), true);
+    }
     let dir = Path::new(&a.path);
     if a.reset {
         ts_conf::reset_files(dir, SAMPLE).map_err(|e| format!("настройки не сброшены: {e}"))?;
@@ -259,20 +272,39 @@ fn run() -> Result<(), String> {
         );
     }
     let signal = ts_sys::stop_signal().map_err(|e| format!("сигналы: {e}"))?;
+    let icon = match a.tray {
+        Some(true) => match tray::show(dir, a.flags.is_empty() && !a.stay, &tx) {
+            Ok(None) => return Ok(()), // уже запущен, страницу откроет он
+            Ok(i) => i,
+            Err(e) => {
+                log!("Значок не появился: {e}");
+                None
+            }
+        },
+        _ => None,
+    };
+    let icon = icon.as_ref();
+    let shared = icon.map(|i| i.shared.clone());
     let from_system = tx.clone();
     let stay = a.stay;
     std::thread::spawn(move || {
         for last in signal.iter() {
             if stay && !last {
                 log!("Система просит остановиться, но задан ключ --dontkill: сервер останавливает только адрес /shutdown");
-            } else if from_system.send(Exit::Stop).is_err() {
-                return;
+            } else {
+                if let Some(s) = &shared {
+                    s.leave();
+                }
+                if from_system.send(Exit::Stop).is_err() {
+                    return;
+                }
             }
         }
     });
     let (mut restarted, mut first) = (false, true);
     loop {
-        match serve(&a, &tx, &exit, first) {
+        match serve(&a, &tx, &exit, first, icon) {
+            Ok(Exit::Stop) if icon.is_some_and(|i| i.wait(&exit)) => restarted = false,
             Ok(Exit::Stop) => return Ok(()),
             Ok(_) => restarted = true,
             Err(e) if restarted && ts_conf::restore_good(dir).unwrap_or(false) => {
@@ -332,23 +364,92 @@ fn plain_port(app: &Arc<app::App>, ips: &[IpAddr], port: u16, servers: &mut Vec<
     }
 }
 
-/// Раздел `[log]`. Файл не открылся — журнал остаётся на экране, сервер работает.
-fn open_log(v: &ts_conf::Values) {
+/// Раздел `[log]`. Файл не открылся — журнал остаётся на экране, сервер работает. `spare` — куда писать, если файл
+/// не задан, а экрана нет.
+fn open_log(v: &ts_conf::Values, spare: Option<&Path>) {
     let path = |k: &str| Some(Path::new(v.text(k))).filter(|p| !p.as_os_str().is_empty());
     let (file, requests) = (path("log.file"), path("log.requests"));
+    let file = file.or(spare);
     if let Some(p) = file.filter(|_| !ts_sys::log::in_file()) {
         log!("Журнал — в файле {}", p.display());
     }
     ts_sys::log::set_debug(v.yes("log.debug"));
-    ts_sys::log::open(file, requests, v.num("log.max_size") as u64).iter().for_each(|e| log!("{e}"));
+    let open = |file| ts_sys::log::open(file, requests, v.num("log.max_size") as u64);
+    let bad = open(file);
+    if spare.is_some() && !ts_sys::log::in_file() {
+        open(spare); // свой файл не открылся, а без экрана пропала бы и причина
+    }
+    bad.iter().for_each(|e| log!("{e}"));
+}
+
+/// Адрес страницы для браузера этого компьютера. `closed` — обычный порт закрыт, остался HTTPS.
+fn page_url(v: &ts_conf::Values, ips: &[IpAddr], port: u16, closed: bool) -> String {
+    let ip = ips.iter().find(|ip| !ip.is_unspecified()).map_or("127.0.0.1".into(), |ip| match ip {
+        IpAddr::V6(ip) => format!("[{ip}]"),
+        ip => ip.to_string(),
+    });
+    match v.module_set("https").get("port").filter(|p| !p.is_empty()) {
+        Some(p) if closed => format!("https://{ip}:{p}/"),
+        None if closed => format!("https://{ip}:8091/"),
+        _ => format!("http://{ip}:{port}/"),
+    }
+}
+
+/// Адреса, к которому человек привязал качалку, у машины нет.
+const NO_ADDRESS: &str = "ОШИБКА: адреса из [network] listen сейчас нет у этого компьютера (не поднят VPN?). \
+     Чтобы не качать мимо него, качалка выключена; когда адрес появится, сервер перезапустится сам";
+
+/// Адрес есть, но какой — не понять.
+const LOST_ADDRESS: &str = "ОШИБКА: в torrserver.conf ошибка в строке listen раздела [network]. \
+     Чтобы не качать мимо этого адреса, качалка выключена; исправьте строку и перезапустите сервер";
+
+/// Адрес, без которого качать нельзя.
+fn bound(set: &ts_contract::Settings) -> Option<IpAddr> {
+    set.listen.map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
+}
+
+fn there_is(ip: IpAddr) -> bool {
+    ts_sys::listen((ip, 0).into()).is_ok()
+}
+
+/// Запускает качалку. Негодные папка кэша или порт пиров не должны оставлять без сервера и без страницы, где
+/// их правят: меняем то, что не годится, и только это. Адрес не меняем никогда: его
+/// задают ради VPN.
+fn launch(set: &ts_contract::Settings, dir: &Path) -> ts_contract::Result<Arc<dyn ts_contract::Engine>> {
+    use ts_contract::Error::{Io, Unsupported};
+    let mut set = set.clone();
+    let mut why = match ts_engine::start(&set) {
+        Err(Io(e)) => e,
+        r => return r,
+    };
+    if bound(&set).is_some_and(|ip| !there_is(ip)) {
+        return Err(Unsupported(NO_ADDRESS));
+    }
+    if let Some(Err(e)) = set.cache_dir.as_ref().map(std::fs::create_dir_all) {
+        // Кэш с диска в память не переносим: размер мог быть задан под диск.
+        ts_sys::log!("ОШИБКА: папка кэша не годится ({e}); берём обычную");
+        set.cache_dir = Some(dir.join("cache"));
+        why = match ts_engine::start(&set) {
+            Err(Io(e)) => e,
+            r => return r,
+        };
+    }
+    ts_sys::log!("ОШИБКА: порт для пиров не открылся ({why}); берём любой свободный, адрес и папка кэша прежние");
+    set.port = 0;
+    set.listen.iter_mut().for_each(|a| a.set_port(0));
+    ts_engine::start(&set).map_err(|e| match e {
+        Io(_) if bound(&set).is_some_and(|ip| !there_is(ip)) => Unsupported(NO_ADDRESS), // пропал только что
+        e => e,
+    })
 }
 
 /// Одна жизнь сервера: от чтения настроек до остановки.
-fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool) -> Result<Exit, String> {
+fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: Option<&tray::Icon>) -> Result<Exit, String> {
     let dir = Path::new(&a.path);
     let (conf, notes) = ts_conf::Config::open(dir, &a.flags)?;
     let v = conf.now();
-    open_log(&v);
+    let spare = icon.map(|_| dir.join("torrserver.log"));
+    open_log(&v, spare.as_deref());
     notes.iter().for_each(|n| log!("{n}"));
     // Раньше рабочих потоков: предел действует на тех, кто запущен после.
     let cores = v.num("cpu.cores") as usize;
@@ -387,18 +488,20 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool) -> Res
     }
     let set = settings::engine(&v, port);
     ts_names::configure(&set.dns);
-    let started = ts_engine::start(&set).or_else(|e| match e {
-        // Негодные папка кэша или порт пиров не должны оставлять без сервера и без страницы, где их правят.
-        ts_contract::Error::Io(e) => {
-            // Кэш с диска в память не переносим: размер мог быть задан под диск.
-            let cache_dir = set.cache_dir.as_ref().map(|_| dir.join("cache"));
-            ts_sys::log!("ОШИБКА: качалка не запустилась ({e}); берём обычную папку кэша и любой порт для пиров");
-            ts_engine::start(&ts_contract::Settings { cache_dir, port: 0, listen: None, ..set.clone() })
-        }
-        e => Err(e),
-    });
+    // Адрес, которого ждём, чтобы включить качалку.
+    let mut waits = None;
+    let started = if v.lost_listen() { Err(ts_contract::Error::Unsupported(LOST_ADDRESS)) } else { launch(&set, dir) };
     let engine = match started {
         Ok(e) => Some(e),
+        Err(ts_contract::Error::Unsupported(NO_ADDRESS)) => {
+            log!("{NO_ADDRESS}");
+            waits = bound(&set);
+            None
+        }
+        Err(ts_contract::Error::Unsupported(LOST_ADDRESS)) => {
+            log!("{LOST_ADDRESS}");
+            None
+        }
         Err(ts_contract::Error::Unsupported(why)) => {
             ts_sys::log!("{why}: раздачи открываться не будут");
             None
@@ -406,6 +509,9 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool) -> Res
         Err(e) => return Err(format!("качалка не запустилась: {e}")),
     };
     let app = app::App::new(engine.clone(), conf, guard, dir, port, tx.clone());
+    if waits.is_some() {
+        let _ = app.no_engine.set(NO_ADDRESS);
+    }
     app.watch_idle().map_err(|e| e.to_string())?;
     app.sync_modules(None);
     let mut servers = vec![];
@@ -417,34 +523,47 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool) -> Res
     if end.is_ok() {
         ts_conf::forget_good(dir);
         app.conf.keep_last();
-        if first && a.ui {
-            let ip = ips.iter().find(|ip| !ip.is_unspecified()).map_or("127.0.0.1".into(), |ip| match ip {
-                IpAddr::V6(ip) => format!("[{ip}]"),
-                ip => ip.to_string(),
-            });
-            let url = match v.module_set("https").get("port").filter(|p| !p.is_empty()) {
-                Some(p) if closed => format!("https://{ip}:{p}/"),
-                None if closed => format!("https://{ip}:8091/"),
-                _ => format!("http://{ip}:{port}/"),
-            };
-            if let Err(e) = ts_sys::open_page(&url) {
-                log!("Браузер не открылся ({e}), адрес страницы: {url}");
-            }
+        let url = page_url(&v, &ips, port, closed);
+        if let Some(i) = icon {
+            i.works(url.clone());
+        }
+        if first
+            && a.ui
+            && let Err(e) = ts_sys::open_page(&url)
+        {
+            log!("Браузер не открылся ({e}), адрес страницы: {url}");
         }
         let mut told = None;
         end = loop {
             match exit.recv_timeout(CONF_EVERY) {
-                Ok(Exit::Ports) => plain_port(&app, &ips, port, &mut servers, &mut told),
+                Ok(Exit::Ports) => {
+                    plain_port(&app, &ips, port, &mut servers, &mut told);
+                    if let Some(i) = icon {
+                        i.works(page_url(&app.conf.now(), &ips, port, !app.plain_open()));
+                    }
+                }
                 Ok(e) => break Ok(e),
                 Err(RecvTimeoutError::Timeout) => {
                     app.poll_conf();
                     // И по часам: порт мог не открыться, а HTTPS — закончиться позже, чем сменились настройки.
                     plain_port(&app, &ips, port, &mut servers, &mut told);
+                    if waits.is_some_and(there_is) {
+                        log!("Адрес из [network] listen появился, перезапускаюсь, чтобы включить качалку");
+                        // Папка закрыта от записи — не повод остаться без качалки до ручного перезапуска.
+                        if let Err(e) = app.conf.keep_good() {
+                            log!("ОШИБКА: прежние настройки не сохранить: {e}");
+                            ts_conf::forget_good(dir);
+                        }
+                        break Ok(Exit::Restart);
+                    }
                 }
                 Err(e) => break Err(e.to_string()),
             }
         };
         ts_sys::log!("останавливаюсь");
+    }
+    if let Some(i) = icon {
+        i.busy();
     }
     let done = watchdog();
     // Сначала порты и клиенты, потом то, чем они пользуются.
@@ -466,6 +585,39 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Качалка не запустилась с тем, что задано: меняем только негодное, остальное как просили.
+    #[test]
+    fn spare_start_changes_only_the_bad() {
+        use ts_contract::Error::Unsupported;
+        let dir = &std::env::temp_dir().join(format!("ts-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("файл"), "").unwrap();
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = taken.local_addr().unwrap();
+        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let (own, usual) = (dir.join("свой"), dir.join("cache"));
+        let quiet = ts_contract::Settings { dht: false, lpd: false, upnp: false, ..Default::default() };
+        let set = |listen, cache: &Path| ts_contract::Settings { listen: Some(listen), cache_dir: Some(cache.into()), ..quiet.clone() };
+
+        // порт занят: порт другой, а адрес и папка прежние
+        let e = launch(&set(busy, &own), dir).unwrap();
+        assert!(e.port() != busy.port() && own.is_dir() && !usual.exists());
+        let other = |ip| TcpListener::bind((IpAddr::from(ip), e.port()));
+        assert!(other([127, 0, 0, 1]).is_err() && other([127, 0, 0, 2]).is_ok(), "качалка слушает не только свой адрес");
+        e.stop();
+        // папка негодная: порт прежний
+        let e = launch(&set(free, &dir.join("файл/кэш")), dir).unwrap();
+        assert!(e.port() == free.port() && usual.is_dir());
+        e.stop();
+        // адреса нет: мимо него не качаем
+        let away = "192.0.2.1:0".parse().unwrap();
+        for cache in [&own, &dir.join("файл/кэш")] {
+            assert!(matches!(launch(&set(away, cache), dir), Err(Unsupported(_))));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn size_in_bytes() {

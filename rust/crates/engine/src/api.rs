@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,6 +22,9 @@ use ts_contract::{Error, Hash, Result, Settings};
 
 /// Начало и конец файла, которые нужны плееру первыми.
 const ENDS: u64 = 8 << 20;
+/// Столько ждём ответа роутера, когда о нём спросил человек. Хуже всего, когда замолчал знакомый шлюз: 3,5 с на
+/// него, 2,5 на поиск и ещё 3,5 на шлюз.
+const ROUTER: Duration = Duration::from_secs(12);
 
 /// Открытая раздача: то, что видно снаружи сетевого потока.
 pub struct Tor {
@@ -146,7 +149,8 @@ pub fn start(set: &Settings) -> Result<Arc<dyn api::Engine>> {
     launch(set, |_| {})
 }
 
-fn ask_router(set: &Settings, port: u16) -> Option<Upnp> {
+/// Порт снаружи, если роутер дал другой, узнаёт сетевой поток.
+fn ask_router(set: &Settings, port: u16, tx: Sender<Cmd>) -> Option<Upnp> {
     let set = &crate::net::behind(set.clone()).0;
     let kinds = [("TCP", set.tcp), ("UDP", set.utp)];
     let kinds: Vec<&str> = kinds.into_iter().filter(|k| k.1).map(|k| k.0).collect();
@@ -158,7 +162,10 @@ fn ask_router(set: &Settings, port: u16) -> Option<Upnp> {
         Some(IpAddr::V6(ip)) if ip.is_unspecified() => Ipv4Addr::UNSPECIFIED,
         _ => return None,
     };
-    (set.upnp && !kinds.is_empty()).then(|| Upnp::start(us, port, net, kinds))
+    let shut = tx.clone();
+    let tell = Box::new(move |p| tx.send(Cmd::Outer(p)).unwrap_or(()));
+    let lost = Box::new(move || shut.send(Cmd::Shut).unwrap_or(()));
+    (set.upnp && !kinds.is_empty()).then(|| Upnp::start(us, port, net, kinds, tell, lost))
 }
 
 /// С IPv6 один порт принимает оба вида адресов. Нет IPv6 в системе — работаем без него.
@@ -177,6 +184,10 @@ fn peer_port(set: &Settings) -> io::Result<(ts_sys::net::Socket, ts_sys::net::Ud
 }
 
 pub fn launch(set: &Settings, tune: fn(&mut Net)) -> Result<Arc<dyn api::Engine>> {
+    Ok(begin(set, tune)?)
+}
+
+fn begin(set: &Settings, tune: fn(&mut Net)) -> Result<Arc<Engine>> {
     if let Some(why) = refusal(set.proxy.as_ref()) {
         return Err(Error::Unsupported(why));
     }
@@ -190,13 +201,14 @@ pub fn launch(set: &Settings, tune: fn(&mut Net)) -> Result<Arc<dyn api::Engine>
     let mut net = Net::new(Settings { ipv6, ..set.clone() }, tcp, udp, rx)?;
     tune(&mut net);
     let thread = crate::vital(2 << 20, move || net.run(tune))?;
+    let upnp = ask_router(set, port, tx.clone());
     Ok(Arc::new(Engine {
         set: Mutex::new(set.clone()),
         tors: Mutex::default(),
         tx: Mutex::new(tx),
         thread: Mutex::new(Some(thread)),
         port,
-        upnp: Mutex::new(ask_router(set, port)),
+        upnp: Mutex::new(upnp),
     }))
 }
 
@@ -239,6 +251,22 @@ impl Engine {
 impl api::Engine for Engine {
     fn port(&self) -> u16 {
         self.port
+    }
+
+    fn health(&self) -> Option<api::Health> {
+        let asked = lock(&self.upnp).as_ref().map(|u| u.check());
+        let router = asked.map_or(api::Router::Off, |(done, state)| {
+            // Не дождались — прежний ответ за новый не выдаём.
+            let done = done.recv_timeout(ROUTER) != Err(RecvTimeoutError::Timeout);
+            let now = if done { lock(&state).clone() } else { api::Router::Asking };
+            // Адрес из интернета прямо у этой машины: роутера, который открывал бы порт, просто нет.
+            let us = lock(&self.set).listen.and_then(|a| if let IpAddr::V4(ip) = a.ip() { Some(ip) } else { None });
+            let own = ts_sys::lan::own(us.unwrap_or(Ipv4Addr::UNSPECIFIED));
+            if now == api::Router::Silent && own.is_some_and(|ip| !find::home(ip.into())) { api::Router::Direct } else { now }
+        });
+        let (tx, rx) = channel();
+        self.send(Cmd::Health(tx)).ok()?;
+        Some(api::Health { router, ..rx.recv_timeout(Duration::from_secs(2)).ok()? })
     }
 
     fn add(&self, src: api::Source) -> Result<()> {
@@ -420,7 +448,8 @@ impl api::Engine for Engine {
         if router {
             let mut upnp = lock(&self.upnp);
             *upnp = None; // сначала закрыть старое
-            *upnp = ask_router(&now, self.port);
+            self.send(Cmd::Afresh)?;
+            *upnp = ask_router(&now, self.port, lock(&self.tx).clone());
         }
         Ok(all)
     }
@@ -605,5 +634,46 @@ mod tests {
         p.go(40 * START, false);
         p.stop(40 * START);
         assert!(p.starting(41 * START - 1) && !p.starting(41 * START), "после перемотки — снова");
+    }
+
+    /// Роутер дал снаружи другой порт: трекеру открытой раздачи называем его сразу, а не через полчаса.
+    #[test]
+    fn tracker_hears_about_the_outer_port() {
+        use std::io::{Read, Write};
+        use ts_contract::Engine as _;
+        let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let at = l.local_addr().unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let (mut b, mut ask) = ([0; 2000], vec![]);
+                while !ask.ends_with(b"\r\n\r\n") {
+                    match c.read(&mut b) {
+                        Ok(n) if n > 0 => ask.extend_from_slice(&b[..n]),
+                        _ => break,
+                    }
+                }
+                let ask = String::from_utf8_lossy(&ask).into_owned();
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 27\r\n\r\nd8:intervali1800e5:peers0:e");
+                let port = ask.split("&port=").nth(1).and_then(|p| p.split('&').next()?.parse::<u16>().ok());
+                let _ = tx.send(port);
+            }
+        });
+        let set = Settings { own_port: 1, upnp: false, dht: false, lpd: false, trackers: api::Trackers::Own, ..Settings::default() };
+        let e = begin(&set, |_| {}).unwrap();
+        let hash = Hash([5; 20]);
+        e.add(api::Source { hash, name: "a".into(), trackers: vec![format!("http://{at}/announce")], peers: vec![], info: vec![] })
+            .unwrap();
+        let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(next(), Some(e.port()));
+        e.send(Cmd::Outer(6000)).unwrap();
+        assert_eq!(next(), Some(6000));
+        let done = Instant::now() + Duration::from_secs(5);
+        while e.health().unwrap().trackers != [1, 0, 0] {
+            assert!(Instant::now() < done, "{:?}", e.health());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let h = e.health().unwrap();
+        assert_eq!((h.port, h.outer, h.router, h.incoming, h.searching), (e.port(), 6000, api::Router::Off, 0, false));
     }
 }

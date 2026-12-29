@@ -11,6 +11,27 @@ use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+/// Строка для Windows: UTF-16 с нулём в конце.
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// Запрещает и разрешает сон, пока жив этот поток. `false` — Windows отказала.
+pub fn awake(on: bool) -> bool {
+    use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+    let ok = unsafe {
+        if !on {
+            // Отсчёт до сна начинаем заново: мышь не трогали с начала фильма, и компьютер уснул бы сразу после него.
+            SetThreadExecutionState(ES_SYSTEM_REQUIRED);
+        }
+        SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) != 0
+    };
+    if !ok {
+        crate::log!("Windows не дала {} сон", if on { "запретить" } else { "разрешить" });
+    }
+    ok
+}
+
 /// Сколько процессоры простаивали и сколько прошло всего.
 pub fn cpu() -> Option<(u64, u64)> {
     use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
@@ -66,7 +87,7 @@ unsafe extern "system" {
 }
 
 /// Службы живут в нулевом сеансе, пользователи — в остальных.
-fn is_service() -> bool {
+pub fn is_service() -> bool {
     let mut session = u32::MAX;
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session) != 0 && session == 0 }
 }
@@ -82,11 +103,16 @@ fn ending(event: u32, service: bool) -> Option<bool> {
     }
 }
 
-unsafe extern "system" fn on_ctrl(event: u32) -> windows_sys::core::BOOL {
-    let Some(last) = ending(event, is_service()) else { return TRUE };
+/// Просит сервер остановиться.
+pub fn tell(last: bool) {
     if let Some(tx) = STOP.get().and_then(|m| m.lock().ok()) {
         let _ = tx.send(last);
     }
+}
+
+unsafe extern "system" fn on_ctrl(event: u32) -> windows_sys::core::BOOL {
+    let Some(last) = ending(event, is_service()) else { return TRUE };
+    tell(last);
     if last {
         // Сервер остановится и выйдет сам, а не успеет — его снимет система.
         loop {
@@ -225,6 +251,14 @@ pub fn uptime() -> Option<std::time::Duration> {
     Some(std::time::Duration::from_millis(unsafe { GetTickCount64() }))
 }
 
+pub fn free(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let (mut ours, none) = (0, std::ptr::null_mut());
+    (unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut ours, none, none) } != 0).then_some(ours)
+}
+
 pub fn memory() -> Option<u64> {
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // Wine изредка отвечает нулём, когда спрашивают сразу два потока: это «неизвестно», а не «памяти нет».
@@ -284,6 +318,21 @@ mod tests {
         std::fs::write(&path, "b").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Windows помнит, что просили в прошлый раз, и отвечает этим на следующую просьбу.
+    #[test]
+    fn sleep_is_forbidden_and_allowed() {
+        use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+        let was = |now| unsafe { SetThreadExecutionState(now) };
+        let mut a = crate::Awake::default();
+        assert!(!a.set(false) && a.set(true) && !a.set(true));
+        assert_eq!(was(ES_CONTINUOUS | ES_SYSTEM_REQUIRED), ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        assert!(a.set(false));
+        assert_eq!(was(ES_CONTINUOUS), ES_CONTINUOUS);
+        a.set(true);
+        drop(a);
+        assert_eq!(was(ES_CONTINUOUS), ES_CONTINUOUS, "забытый запрет");
     }
 
     #[test]

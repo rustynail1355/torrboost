@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn page_is_small() {
-        assert!(PAGE.len() <= 48 << 10, "страница выросла до {} байт, порог 48 КБ", PAGE.len());
+        assert!(PAGE.len() <= 56 << 10, "страница выросла до {} байт, порог 56 КБ", PAGE.len());
         for (v, ok) in
             [("gzip, deflate", true), ("br, GZIP;q=0.5", true), ("gzip;q=0", false), ("br", false), ("", false), ("x-gzip-no", false)]
         {

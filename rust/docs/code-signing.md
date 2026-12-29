@@ -10,7 +10,7 @@ Only `torrserver.exe`, the Windows program built from the source code in this re
 
 ## How a signed file will be made
 
-Versions 3.0.0 and 3.0.1 were built on the maintainer's own machine and are not signed.
+Versions 3.0.0, 3.0.1 and 3.1.0 were built on the maintainer's own machine and are not signed.
 
 1. A release gets a version tag. GitHub Actions builds `torrserver.exe` from that tag on GitHub's own servers: [workflow](https://github.com/rustynail1355/torrserver-boost/blob/main/.github/workflows/windows.yml).
 2. The same workflow starts the program in Windows and checks its name and version.
@@ -54,7 +54,7 @@ Torrents, watched marks, settings and logs stay on your computer. They are kept 
 
 ## Removing the program
 
-There is no installer. Stop the program, then delete `torrserver.exe` and the folder given in `--path`, if you made that folder for the server only. If you started the program without `--path`, its files are next to other files in the folder it was started from: delete only the files the server made, such as `torrserver.conf`, `settings.json`, `secrets.json`, `viewed.json`, `peers.txt` and the `torrents` folder. If you set a log file, delete it as well. If you chose another folder for the disk cache, delete it too. If Windows asked about network access, the permission can be removed in the firewall settings.
+There is no installer. On Windows, if you turned on starting at sign-in, turn it off in the menu of the icon near the clock first. Stop the program, then delete `torrserver.exe` and the folder given in `--path`, if you made that folder for the server only. If you started the program without `--path`, its files are next to other files in the folder it was started from: delete only the files the server made, such as `torrserver.conf`, `settings.json`, `secrets.json`, `viewed.json`, `peers.txt`, `torrserver.log`, the `torrserver.conf.last` and `torrserver.conf.before` copies, and the `torrents` and `recent` folders. If you set a log file, delete it as well. If you chose another folder for the disk cache, delete it too. If Windows asked about network access, the permission can be removed in the firewall settings.
 
 ## Reporting a problem
 

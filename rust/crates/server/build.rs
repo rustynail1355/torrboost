@@ -1,4 +1,4 @@
-//! Образец настроек внутри программы и сведения о ней для Windows: имя, номер и лицензия во вкладке «Подробно» свойств `torrserver.exe`.
+//! Образец настроек внутри программы и сведения о ней для Windows: значок, а также имя, номер и лицензия во вкладке «Подробно» свойств `torrserver.exe`.
 //! Без них SignPath файл не подпишет, а Windows и антивирусы видят безымянную программу.
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -23,6 +23,7 @@ fn sample() {
 fn main() {
     sample();
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=torrserver.ico");
     println!("cargo:rerun-if-env-changed=TS_VERSION");
     let var = |k: &str| env::var(k).unwrap_or_default();
     if var("CARGO_CFG_TARGET_OS") != "windows" || var("CARGO_CFG_TARGET_ENV") != "gnu" {
@@ -31,8 +32,11 @@ fn main() {
     let name = if var("CARGO_FEATURE_FULL").is_empty() { "TorrServer Boost Mini" } else { "TorrServer Boost" };
     let number = format!("{},{},{},0", var("CARGO_PKG_VERSION_MAJOR"), var("CARGO_PKG_VERSION_MINOR"), var("CARGO_PKG_VERSION_PATCH"));
     let version = env::var("TS_VERSION").unwrap_or_else(|_| format!("{}-dev", var("CARGO_PKG_VERSION")));
+    let icon = PathBuf::from(var("CARGO_MANIFEST_DIR")).join("torrserver.ico");
+    let icon = icon.display();
     let rc = format!(
-        r#"1 VERSIONINFO
+        r#"1 ICON "{icon}"
+1 VERSIONINFO
 FILEVERSION {number}
 PRODUCTVERSION {number}
 FILEOS 0x40004

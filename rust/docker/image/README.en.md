@@ -4,10 +4,10 @@
 
 ## Get a ready image
 
-Images are on the [releases page](https://github.com/rustynail1355/torrserver-boost/releases): `torrserver-boost-3.0.1-docker-amd64.tar.gz` for ordinary PCs and mini PCs, `…-arm64.tar.gz` for ARM boards with a 64-bit system, `torrserver-boost-mini-…` for the small image. Download yours and load it into Docker:
+Images are on the [releases page](https://github.com/rustynail1355/torrserver-boost/releases): `torrserver-boost-3.1.0-docker-amd64.tar.gz` for ordinary PCs and mini PCs, `…-arm64.tar.gz` for ARM boards with a 64-bit system, `torrserver-boost-mini-…` for the small image. Download yours and load it into Docker:
 
-    docker load < torrserver-boost-3.0.1-docker-amd64.tar.gz
-    docker tag torrserver-boost:3.0.1-amd64 torrserver-boost:3.0.1
+    docker load < torrserver-boost-3.1.0-docker-amd64.tar.gz
+    docker tag torrserver-boost:3.1.0-amd64 torrserver-boost:3.1.0
 
 The second command gives the image the short name used in the examples below. On ARM put `arm64` in both commands.
 
@@ -17,9 +17,9 @@ You need Linux, Docker and git. In the `rust` folder:
 
     ./build.sh docker
 
-You get `torrserver-boost:3.0.1` (for this machine's CPU), `…-amd64` and `…-arm64`; anything not built from the `v3.0.1` tag gets `-dev` after the number. The images stay in your local Docker; nothing is pushed anywhere.
+You get `torrserver-boost:3.1.0` (for this machine's CPU), `…-amd64` and `…-arm64`; anything not built from the `v3.1.0` tag gets `-dev` after the number. The images stay in your local Docker; nothing is pushed anywhere.
 
-To move an image: `docker save torrserver-boost:3.0.1-arm64 | gzip > boost.tgz`, then `docker load < boost.tgz` on the other machine.
+To move an image: `docker save torrserver-boost:3.1.0-arm64 | gzip > boost.tgz`, then `docker load < boost.tgz` on the other machine.
 
 A smaller image, Boost Mini: `./build.sh mini` builds `torrserver-boost-mini`. It has the server, the web page and the password; no other modules, `ffmpeg` or `ffprobe`. Folders and startup are the same. The variables of the missing modules (`TS_WEBDAV_ENABLE`, `TS_TORR_DIR`, `TS_FUSE_PATH`, `TS_TELEGRAM_TOKEN`) have no effect; the log says so. It will not start with `TS_SSL_ENABLE=1` or with an address whitelist in `settings.json`: it has neither HTTPS nor that list.
 
@@ -27,7 +27,7 @@ A smaller image, Boost Mini: `./build.sh mini` builds `torrserver-boost-mini`. I
 
 Try it with no setup (cache in memory, settings and the torrent list are lost with the container):
 
-    docker run -d --name torrserver --log-opt max-size=10m --log-opt max-file=3 -p 0.0.0.0:8090:8090 torrserver-boost:3.0.1
+    docker run -d --name torrserver --log-opt max-size=10m --log-opt max-file=3 -p 0.0.0.0:8090:8090 torrserver-boost:3.1.0
 
 Permanent install: take [compose.yml](compose.yml) and next to it run
 

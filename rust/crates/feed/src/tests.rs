@@ -104,6 +104,18 @@ fn port_gives_one_file() {
     }
 }
 
+/// Фильм и озвучка: у каждого свой адрес, а начало озвучки программе не показываем.
+#[test]
+fn port_gives_two_files() {
+    let part = |skip| Part { key: (Hash([1; 20]), 2), len: 10, skip };
+    let web = Web::with(Arc::new(One), vec![part(0), part(7)]).unwrap();
+    let path = |i| web.url_of(i).strip_prefix(&web.site()).unwrap().to_string();
+    assert!(ask(&web, &path(0), "").ends_with("\r\n\r\n0123456789"));
+    assert!(ask(&web, &path(1), "").ends_with("\r\n\r\n789"));
+    assert!(ask(&web, &path(1), "Range: bytes=1-\r\n").ends_with("\r\n\r\n89"));
+    assert!(ask(&web, &path(2), "").starts_with("HTTP/1.1 404"));
+}
+
 /// Вместо ffprobe — сама программа тестов: она есть в любой системе.
 fn me(args: &[&str]) -> Command {
     let mut c = Command::new(std::env::current_exe().unwrap());

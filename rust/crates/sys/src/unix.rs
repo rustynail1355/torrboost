@@ -23,6 +23,11 @@ use libc as wide;
 // Иначе фильмы больше 2 ГБ отдавались бы с неверного места.
 const _: () = assert!(size_of::<wide::off_t>() == 8);
 
+/// Спать ли компьютеру, здесь решает не сервер.
+pub fn awake(_: bool) -> bool {
+    false
+}
+
 /// Сколько процессоры простаивали и сколько прошло всего. Работа с пониженным приоритетом уступает нам — это простой.
 pub fn cpu() -> Option<(u64, u64)> {
     let s = std::fs::read_to_string("/proc/stat").ok()?;
@@ -195,6 +200,15 @@ pub fn uptime() -> Option<std::time::Duration> {
     const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
     (unsafe { libc::clock_gettime(CLOCK, &mut t) } == 0).then(|| std::time::Duration::from_secs(t.tv_sec as u64))
+}
+
+pub fn free(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    // Ширина этих чисел в разных системах своя.
+    #[allow(clippy::unnecessary_cast)]
+    (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
 }
 
 pub fn memory() -> Option<u64> {

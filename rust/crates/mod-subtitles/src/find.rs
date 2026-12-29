@@ -1,4 +1,4 @@
-//! Какие субтитры из раздачи относятся к этому видео. Правила — как у TorrServer.
+//! Какие субтитры и озвучки из раздачи относятся к этому видео. Правила — как у TorrServer.
 
 use std::collections::{HashMap, HashSet};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -11,59 +11,142 @@ pub struct Track {
     pub title: String,
     /// `ru`, `en`, `ja` или `und` — неизвестен.
     pub lang: &'static str,
-    /// Он же расширение: `srt`, `ass`, `ssa`, `vtt`.
+    /// Он же расширение: `srt`, `ass`, `mka`.
     pub format: &'static str,
+    /// Только у озвучек: про субтитры TorrServer размера не говорит.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 const VIDEO: &[&str] = &[".mkv", ".mp4", ".avi", ".m4v", ".ts", ".mov", ".webm"];
 const AUDIO: &[&str] = &[".mka", ".aac", ".ac3", ".eac3", ".dts", ".flac", ".mp3", ".ogg", ".opus", ".wav", ".m4a", ".thd"];
 const SUBS: &[&str] = &[".srt", ".ass", ".ssa", ".vtt"];
+/// Из `AUDIO` то, в чём музыку не раздают: это дорожки к видео.
+const TRACK: &[&str] = &[".mka", ".ac3", ".eac3", ".dts", ".thd"];
 /// Слова в имени папки, которые ничего не говорят: «Subs [Group]» → «Group».
 const EMPTY: &[&str] = &["subs", "sub", "subtitles", "subtitle", "субтитры", "субтитр"];
+/// То же для озвучек; по ним же видно, что в папке голос, а не музыка из фильма.
+const VOICE: &[&str] = &[
+    "sound",
+    "audio",
+    "dub",
+    "dubs",
+    "dubbing",
+    "voice",
+    "voices",
+    "voiceover",
+    "озвучка",
+    "озвучки",
+    "звук",
+    "аудио",
+    "дубляж",
+    "дорожка",
+    "дорожки",
+];
 
 pub fn is_video(path: &str) -> bool {
     VIDEO.contains(&lower(ext(path)).as_str())
 }
 
-/// Дорожки для видео с номером `video`. `files` — путь через `/` и размер, номера с единицы.
-pub fn tracks(video: usize, files: &[(String, u64)], max: u64) -> Vec<Track> {
-    let path = &files[video - 1].0;
-    let (video_dir, video_name) = (dir(path), stem(path));
+/// Видео и то, по чему видно, какие файлы раздачи — его.
+struct Film {
+    dir: String,
+    /// Строчными.
+    name: String,
+    /// Номер серии, если он отличает это видео от остальных.
+    number: Option<Episode>,
+    several: bool,
+    audio_dirs: HashSet<String>,
+    video_dirs: HashSet<String>,
+}
 
-    let mut videos = vec![];
-    let (mut audio_dirs, mut video_dirs) = (HashSet::new(), HashSet::new());
-    for (p, _) in files {
-        let e = lower(ext(p));
-        if VIDEO.contains(&e.as_str()) {
-            videos.push(stem(p));
-            video_dirs.insert(dir(p));
-        } else if AUDIO.contains(&e.as_str()) {
-            audio_dirs.insert(dir(p));
+impl Film {
+    fn new(video: usize, files: &[(String, u64)]) -> Film {
+        let path = &files[video - 1].0;
+        let mut videos = vec![];
+        let (mut audio_dirs, mut video_dirs) = (HashSet::new(), HashSet::new());
+        for (p, _) in files {
+            let e = lower(ext(p));
+            if VIDEO.contains(&e.as_str()) {
+                videos.push(stem(p));
+                video_dirs.insert(dir(p));
+            } else if AUDIO.contains(&e.as_str()) {
+                audio_dirs.insert(dir(p));
+            }
         }
+        let several = videos.len() > 1;
+        let one = |n: &Episode| videos.iter().filter(|v| episode(v).is_some_and(|x| same(*n, x))).count() == 1;
+        let number = episode(stem(path)).filter(|n| several && one(n));
+        Film { dir: dir(path), name: lower(stem(path)), number, several, audio_dirs, video_dirs }
     }
-    let several = videos.len() > 1;
-    // Номер серии помогает, только если отличает это видео от остальных.
-    let number = episode(video_name).filter(|n| several && videos.iter().filter(|v| episode(v).is_some_and(|x| same(*n, x))).count() == 1);
-    let video_name = lower(video_name);
 
+    /// Файл из соседней папки. Видео одно — все они его, иначе — по имени или номеру серии.
+    fn owns(&self, p: &str) -> bool {
+        let mine = || self.named(p) || self.number.is_some_and(|n| episode(stem(p)).is_some_and(|x| same(n, x)));
+        related(&self.dir, &dir(p)) && (!self.several || mine())
+    }
+
+    fn named(&self, p: &str) -> bool {
+        begins(&lower(stem(p)), &self.name)
+    }
+}
+
+/// Что нашлось.
+#[derive(Debug, Default, PartialEq)]
+pub struct Found {
+    pub tracks: Vec<Track>,
+    /// Номера файлов этого видео, которые больше предела.
+    pub big: Vec<usize>,
+}
+
+/// Субтитры для видео с номером `video`. `files` — путь через `/` и размер, номера с единицы.
+pub fn subtitles(video: usize, files: &[(String, u64)], max: u64) -> Found {
+    let film = Film::new(video, files);
+    let (mut out, mut big) = (vec![], vec![]);
+    for (i, (p, size)) in files.iter().enumerate() {
+        let e = lower(ext(p));
+        let Some(format) = SUBS.iter().find(|s| **s == e) else { continue };
+        let d = dir(p);
+        // Субтитры среди звуковых дорожек, где видео нет, — надписи к той озвучке, а не к фильму.
+        if film.audio_dirs.contains(&d) && !film.video_dirs.contains(&d) || !film.owns(p) {
+            continue;
+        }
+        if *size > max {
+            big.push(i + 1);
+            continue;
+        }
+        out.push((track(i, p, format, None), label(&d, EMPTY)));
+    }
+    Found { tracks: sorted(out), big }
+}
+
+/// Озвучки отдельными файлами. Правила — как в запросе №926 к TorrServer, написал sirin-media, GPL-3.0.
+pub fn voices(video: usize, files: &[(String, u64)]) -> Vec<Track> {
+    let film = Film::new(video, files);
     let mut out = vec![];
     for (i, (p, size)) in files.iter().enumerate() {
         let e = lower(ext(p));
-        let Some(format) = SUBS.iter().find(|s| **s == e).filter(|_| *size <= max) else { continue };
+        let Some(format) = AUDIO.iter().find(|s| **s == e).filter(|_| film.owns(p)) else { continue };
         let d = dir(p);
-        // Субтитры среди звуковых дорожек, где видео нет, — надписи к той озвучке, а не к фильму.
-        if audio_dirs.contains(&d) && !video_dirs.contains(&d) || !related(&video_dir, &d) {
+        // Имя не от видео: музыку за озвучку не выдаём, «OST/01 Theme.flac» — не звук первой серии. Озвучка лежит рядом
+        // с видео или в папке вроде «Sound»; у сериала хватит номера серии, если музыки в таком виде не бывает.
+        let below = if film.dir == "." { Some(&*d) } else { d.strip_prefix(&film.dir).filter(|r| r.starts_with('/')) };
+        let voice = |d: &str| lower(d).split(|c| !letter(c)).any(|w| VOICE.contains(&w));
+        if !film.named(p) && d != film.dir && !below.is_some_and(voice) && !(film.several && TRACK.contains(&&*e)) {
             continue;
         }
-        // Видео одно — все субтитры его. Иначе — по имени или номеру серии.
-        let mine = || begins(&lower(stem(p)), &video_name) || number.is_some_and(|n| episode(stem(p)).is_some_and(|x| same(n, x)));
-        if several && !mine() {
-            continue;
-        }
-        let name = base(p).to_string();
-        out.push((Track { index: i + 1, title: name.clone(), name, lang: lang(p), format: &format[1..] }, label(&d)));
+        out.push((track(i, p, format, Some(*size)), label(&d, VOICE)));
     }
-    // У одинаковых имён впереди пишем папку, иначе дорожки не различить.
+    sorted(out)
+}
+
+fn track(i: usize, p: &str, format: &'static str, size: Option<u64>) -> Track {
+    let name = base(p).to_string();
+    Track { index: i + 1, title: name.clone(), name, lang: lang(p), format: &format[1..], size }
+}
+
+/// По языку, потом по имени. У одинаковых имён впереди пишем папку, иначе дорожки не различить.
+fn sorted(mut out: Vec<(Track, String)>) -> Vec<Track> {
     let mut names: HashMap<String, usize> = HashMap::new();
     out.iter().for_each(|(t, _)| *names.entry(t.name.clone()).or_default() += 1);
     for (t, label) in &mut out {
@@ -76,15 +159,15 @@ pub fn tracks(video: usize, files: &[(String, u64)], max: u64) -> Vec<Track> {
     out
 }
 
-/// Имя папки без скобок, подчёркиваний и слов вроде «Subs».
-fn label(dir: &str) -> String {
+/// Имя папки без скобок, подчёркиваний и пустых слов вроде «Subs».
+fn label(dir: &str, empty: &[&str]) -> String {
     let name = base(dir);
     if name == "." || name == "/" {
         return String::new();
     }
     let name = name.replace(['[', ']', '{', '}', '_'], " ");
     let edge = |c| matches!(c, '.' | ',' | ':' | ';' | '-');
-    let kept: Vec<&str> = name.split_whitespace().filter(|w| !EMPTY.contains(&lower(w.trim_matches(edge)).as_str())).collect();
+    let kept: Vec<&str> = name.split_whitespace().filter(|w| !empty.contains(&lower(w.trim_matches(edge)).as_str())).collect();
     kept.join(" ").trim_matches(|c| c == ' ' || edge(c)).to_string()
 }
 
@@ -243,7 +326,51 @@ mod tests {
     /// Номера дорожек для видео `v`.
     fn ids(v: usize, files: &[&str]) -> Vec<usize> {
         let files: Vec<_> = files.iter().map(|p| (p.to_string(), 50_000)).collect();
-        tracks(v, &files, 100_000).iter().map(|t| t.index).collect()
+        subtitles(v, &files, 100_000).tracks.iter().map(|t| t.index).collect()
+    }
+
+    /// Номера озвучек для видео `v`.
+    fn dubs(v: usize, files: &[&str]) -> Vec<usize> {
+        let files: Vec<_> = files.iter().map(|p| (p.to_string(), 50_000)).collect();
+        voices(v, &files).iter().map(|t| t.index).collect()
+    }
+
+    /// Раздача с озвучками в папках по студиям, образец — тест TorrServer-NG.
+    #[test]
+    fn voices_by_studio() {
+        let name = |n: usize| format!("[Beatrice-Raws] Yamada-kun to 7-nin no Majo {n:02} [BDRip 1920x1080 x264 FLAC]");
+        let mut files: Vec<String> = (1..=12).map(|n| name(n) + ".mkv").collect();
+        files.push("Bonus/[Beatrice-Raws] Yamada-kun to 7-nin no Majo (Creditless ED) [BDRip 1920x1080 x264 FLAC].mkv".into());
+        files.push("Bonus/[Beatrice-Raws] Yamada-kun to 7-nin no Majo (Creditless OP) [BDRip 1920x1080 x264 FLAC].mkv".into());
+        for d in ["Sound [Shuuma & Gomer]", "Sound [JAM & Nika Lenina]"] {
+            files.extend((1..=12).flat_map(|n| [format!("{d}/{}.ass", name(n)), format!("{d}/{}.mka", name(n))]));
+        }
+        let files: Vec<_> = files.into_iter().map(|p| (p, 7)).collect();
+        for v in 1..=12 {
+            let got = voices(v, &files);
+            let titles = ["JAM & Nika Lenina", "Shuuma & Gomer"].map(|d| format!("{d} - {}.mka", name(v)));
+            assert_eq!(got.iter().map(|t| t.title.clone()).collect::<Vec<_>>(), titles);
+            assert_eq!(
+                got.iter().map(|t| (t.index, t.size, t.format)).collect::<Vec<_>>(),
+                [(38 + 2 * v, Some(7), "mka"), (14 + 2 * v, Some(7), "mka")]
+            );
+        }
+        assert!(voices(13, &files).is_empty(), "у ролика без титров озвучки нет");
+    }
+
+    #[test]
+    fn voices_not_music() {
+        let movie = ["M/M.mkv", "M/OST/01 Theme.flac", "M/Audio/Rus/dub.ac3", "M/M.Eng.ac3", "M/Commentary.mka", "M/Music/cover.mp3"];
+        assert_eq!(dubs(1, &movie), [4, 3, 5]);
+        assert_eq!(dubs(1, &["M.mkv", "Озвучка/х.ac3", "Музыка/х.ac3", "Soundtrack/х.mp3"]), [2]);
+        assert_eq!(
+            dubs(2, &["S/S01E01.mkv", "S/S01E02.mkv", "S/Audio/S.S01E01.rus.mka", "S/Audio/S.S01E02.rus.mka", "S/Audio/c.mka"]),
+            [4]
+        );
+        assert_eq!(dubs(1, &["A/M.mkv", "Audio/M.ac3"]), Vec::<usize>::new());
+        // Номер песни — не номер серии.
+        let show = ["S - 01.mkv", "S - 02.mkv", "OST/01 Theme.flac", "AniDUB/01.mka", "Sound/01.flac", "01.mp3"];
+        assert_eq!(dubs(1, &show), [5, 4, 6]);
     }
 
     #[test]
@@ -259,7 +386,9 @@ mod tests {
         assert_eq!(ids(1, &["S - 01.mkv", "Sound [Dub]/S - 01.mka", "Sound [Dub]/S - 01.ass", "Subs [G]/S - 01.ass"]), [4]);
         assert_eq!(ids(1, &["M/M.mkv", "M/M.rus.ac3", "M/M.rus.srt"]), [3]);
         assert_eq!(ids(1, &["A/M.mkv", "B/M.srt"]), Vec::<usize>::new());
-        assert!(tracks(1, &[("m.mkv".into(), 1), ("m.srt".into(), 11)], 10).is_empty());
+        let files = [("m.mkv", 1), ("m.srt", 11), ("m.ass", 10)].map(|(p, n)| (p.to_string(), n));
+        let got = subtitles(1, &files, 10);
+        assert_eq!((got.tracks.len(), got.tracks[0].index, got.big), (1, 3, vec![2]));
     }
 
     #[test]
@@ -314,13 +443,13 @@ mod tests {
     #[test]
     fn titles() {
         let files = ["S 01.mkv", "Subs [D & J]/S 01.ass", "Subs [E & R]/S 01.ass", "Subs [E & R]/S 01.rus.srt"].map(|p| (p.to_string(), 1));
-        let got: Vec<_> = tracks(1, &files, 9).into_iter().map(|t| (t.index, t.name, t.title)).collect();
+        let got: Vec<_> = subtitles(1, &files, 9).tracks.into_iter().map(|t| (t.index, t.name, t.title)).collect();
         let t = |i, n: &str, t: &str| (i, n.to_string(), t.to_string());
         assert_eq!(got, [t(4, "S 01.rus.srt", "S 01.rus.srt"), t(2, "S 01.ass", "D & J - S 01.ass"), t(3, "S 01.ass", "E & R - S 01.ass")]);
         for (d, want) in
             [("S/Ru Subs", "Ru"), ("S/Subs", ""), ("S/[Fansub] Rus", "Fansub Rus"), ("S/Sub_Rus", "Rus"), ("S/Subs - E", "E"), (".", "")]
         {
-            assert_eq!(label(d), want, "{d}");
+            assert_eq!(label(d, EMPTY), want, "{d}");
         }
     }
 

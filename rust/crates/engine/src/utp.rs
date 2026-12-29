@@ -404,6 +404,17 @@ impl Utp {
         }
     }
 
+    /// Сколько другая сторона не подтверждает отправленное. Подтверждать нечего — 0, как и у TCP.
+    pub fn unheard(&self, n: usize, now: u64) -> u64 {
+        self.conns[n].as_ref().filter(|c| !c.sent.is_empty()).map_or(0, |c| now - c.last)
+    }
+
+    /// Сколько ждём подтверждения самого давнего из отправленного. Пир долго молчал, а послали ему только что — это ещё
+    /// не молчание в ответ.
+    pub fn unanswered(&self, n: usize, now: u64) -> u64 {
+        self.conns[n].as_ref().and_then(|c| c.sent.front().map(|s| now - s.first.max(c.last))).unwrap_or(0)
+    }
+
     /// Сколько байт ещё не дошло до пира.
     pub fn backlog(&self, n: usize) -> usize {
         self.conns[n].as_ref().map_or(0, |c| c.wait.len() + c.flying)
@@ -577,6 +588,19 @@ mod tests {
         net.at_a(&full, t + 105_000);
         assert!(net.conn().rtt < 150_000, "задержка {} мс", net.conn().rtt / 1000);
         assert_eq!(net.a.backlog(net.n), 0);
+    }
+
+    /// Пир молчит, потому что мы ничего не слали: дорога тут ни при чём.
+    #[test]
+    fn silence_counts_only_what_waits_for_an_answer() {
+        let (mut net, t) = (Net::new(), T + 60_000_000);
+        assert_eq!(net.a.unheard(net.n, t), 0);
+        let p = net.write(1, t);
+        assert!(net.a.unheard(net.n, t + 6_000_000) >= 6_000_000);
+        assert_eq!(net.a.unanswered(net.n, t + 1_000_000), 1_000_000, "считаем от отправки, а не от прежней тишины");
+        let ok = net.at_b(&p, t + 6_000_000);
+        net.at_a(&ok, t + 6_050_000);
+        assert_eq!(net.a.unheard(net.n, t + 20_000_000), 0);
     }
 
     /// Пропало сразу несколько пакетов: повторить надо все и сразу, а не по одному за круг.

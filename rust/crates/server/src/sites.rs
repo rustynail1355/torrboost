@@ -113,7 +113,9 @@ impl Sites {
     /// Почему запросу отказано. Сайт проверяется первым: белый список адресов его не пропускает.
     pub fn blocked(&self, r: &Request) -> Option<String> {
         let page = |h| r.header(h).and_then(page_name).filter(|n| self.listed(n));
-        if let Some(name) = page("Referer").or_else(|| page("Origin")) {
+        // `X-Lampa-Origin` ставит само приложение Lampa на Android: дополнение подменить его не может, а
+        // `Referer` и `Origin` может.
+        if let Some(name) = page("Referer").or_else(|| page("Origin")).or_else(|| page("X-Lampa-Origin")) {
             return Some(format!("сайт {name}"));
         }
         let ip = r.from.ip();

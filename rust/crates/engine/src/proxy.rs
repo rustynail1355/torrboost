@@ -53,12 +53,13 @@ pub struct Timed {
 }
 
 impl Timed {
-    pub fn connect(a: &Addr, wait: Wait) -> Result<Timed> {
+    /// `ours` — адрес, назначенный для пиров: с него и звоним.
+    pub fn connect(a: &Addr, ours: Option<IpAddr>, wait: Wait) -> Result<Timed> {
         let left = wait.till.saturating_duration_since(Instant::now()).min(Duration::from_secs(8));
         if left.is_zero() {
             return Err(ErrorKind::TimedOut.into());
         }
-        Timed::over(TcpStream::connect_timeout(a, left)?, wait)
+        Timed::over(ts_sys::net::connect(*a, ours, left)?, wait)
     }
 
     pub fn over(c: TcpStream, wait: Wait) -> Result<Timed> {
@@ -193,9 +194,9 @@ impl Proxy {
         all.iter().find(|a| a.is_ipv4()).or(all.first()).copied()
     }
 
-    /// Соединение с самим прокси.
+    /// Соединение с самим прокси. Адрес для пиров тут ни при чём: наружу выходит прокси, а сам он бывает и на этой машине.
     pub fn dial(&self, wait: Wait) -> Option<Box<dyn Stream>> {
-        let c = Timed::connect(&self.find()?, wait).ok()?;
+        let c = Timed::connect(&self.find()?, None, wait).ok()?;
         Some(if self.kind == Kind::Https { Box::new(crate::tls::wrap(&self.host, c)?) } else { Box::new(c) })
     }
 

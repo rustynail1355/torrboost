@@ -1123,6 +1123,233 @@ fn ignored_requests_are_asked_again() {
     assert!(ignored > 0 && taken_back, "{ignored} {taken_back}");
 }
 
+/// Пир, который ждёт звонков, говорит только без шифра и имеет всё. `talk` получает номер разговора, соединение и фильм.
+fn callee(f: &(Source, Vec<u8>, [usize; 2]), talk: impl Fn(usize, TcpStream, &[u8]) + Send + Sync + 'static) -> SocketAddr {
+    let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket2::SockRef::from(&l).set_recv_buffer_size(16 << 10).unwrap(); // окно собеседника маленькое
+    let addr = l.local_addr().unwrap();
+    let (h, film, talk) = (f.0.hash, Arc::new(f.1.clone()), Arc::new(talk));
+    std::thread::spawn(move || {
+        let mut n = 0;
+        for c in l.incoming() {
+            let (mut c, mut b) = (c.unwrap(), [0; 68]);
+            if c.read_exact(&mut b[..20]).is_err() || b[..20] != *b"\x13BitTorrent protocol" || c.read_exact(&mut b[20..]).is_err() {
+                continue;
+            }
+            n += 1;
+            let hello = [&b"\x13BitTorrent protocol\0\0\0\0\0\0\0\0"[..], &h.0, b"-XX0000-", &data(12, 5)].concat();
+            let _ = c.write_all(&hello);
+            let k = film.len().div_ceil(PIECE);
+            let bits: Vec<u8> = (0..k.div_ceil(8)).map(|i| (0..8).filter(|j| i * 8 + j < k).map(|j| 128 >> j).sum()).collect();
+            say(&mut c, 5, &bits);
+            say(&mut c, 1, &[]);
+            let (film, talk) = (film.clone(), talk.clone());
+            std::thread::spawn(move || talk(n, c, &film));
+        }
+    });
+    addr
+}
+
+/// Отвечает на `n` просьб о блоках.
+fn give(c: &mut TcpStream, film: &[u8], mut n: usize) {
+    while n > 0 {
+        let mut len = [0; 4];
+        if c.read_exact(&mut len).is_err() {
+            return;
+        }
+        let mut m = vec![0; u32::from_be_bytes(len) as usize];
+        if c.read_exact(&mut m).is_err() {
+            return;
+        }
+        if m.first() == Some(&6) {
+            let num = |i: usize| u32::from_be_bytes(m[i..i + 4].try_into().unwrap()) as usize;
+            let at = num(1) * PIECE + num(5);
+            say(c, 7, &[&m[1..9], &film[at..at + num(9)]].concat());
+            n -= 1;
+        }
+    }
+}
+
+/// Дорога к пирам пропала посреди фильма, как после перезапуска роутера: старое соединение молчит, но не закрыто, а новые
+/// проходят. Звоним заново сами.
+#[test]
+fn a_lost_road_is_found_again() {
+    let b = Dir::new("road");
+    let f = film(83);
+    let deaf = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let deaf2 = deaf.clone();
+    let addr = callee(&f, move |n, mut c, film| {
+        give(&mut c, film, if n == 1 { 8 } else { usize::MAX });
+        if n == 1 {
+            deaf2.store(ts_sys::net::deaf(&c), std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(Duration::from_secs(40));
+        }
+    });
+    // QEMU, в котором идут тесты ARM, этого сведения о соединении не передаёт; на настоящем ARM ядро Linux то же самое.
+    if ts_sys::net::unheard(&TcpStream::connect(addr).unwrap().into()).is_none() {
+        eprintln!("пропущено: система не говорит, дошло ли отправленное");
+        return;
+    }
+    let e = launch(&Settings { utp: false, ..settings(&b.0) }, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    let mut r = e.open(f.0.hash, 1, ReadOptions { unverified: false }).unwrap();
+    let began = Instant::now();
+    let _ = r.next(0, 1 << 20, Duration::from_secs(2));
+    if !deaf.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("пропущено: в этой системе дорогу не оборвать");
+        return;
+    }
+    assert!(read(&*e, f.0.hash, 1, 0, false) == f.1[..f.2[0]]);
+    assert!(began.elapsed() < Duration::from_secs(15), "ждали {:?}", began.elapsed());
+}
+
+/// Проводник пакетов до раздающего по uTP; `stop` — дальше не проводит ничего, будто программа там замерла.
+fn guide(to: SocketAddr, stop: Arc<std::sync::atomic::AtomicBool>) -> SocketAddr {
+    use std::net::UdpSocket;
+    let bind = || {
+        let s = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        Arc::new(s)
+    };
+    let (near, far, from) = (bind(), bind(), Arc::new(std::sync::Mutex::new(None)));
+    let addr = near.local_addr().unwrap();
+    for there in [true, false] {
+        let (near, far, from, stop) = (near.clone(), far.clone(), from.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut b = [0; 2048];
+            while let Ok((n, a)) = if there { near.recv_from(&mut b) } else { far.recv_from(&mut b) } {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
+                if there {
+                    *from.lock().unwrap() = Some(a);
+                    let _ = far.send_to(&b[..n], to);
+                } else if let Some(a) = *from.lock().unwrap() {
+                    let _ = near.send_to(&b[..n], a);
+                }
+            }
+        });
+    }
+    addr
+}
+
+/// Двое раздают по uTP. Замер один — соединение с ним остаётся; замерли оба — это обрыв, и ждать его четверть минуты,
+/// как сам uTP, не нужно.
+#[test]
+fn one_frozen_utp_peer_stays_until_all_are_silent() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (a, b, c) = (Dir::new("ice-a"), Dir::new("ice-b"), Dir::new("ice-c"));
+    let f = film(89);
+    let slow = |s: &mut Settings| s.up_limit = 60_000;
+    let (_a, a_addr) = seed(&a.0, &[&f], slow);
+    let (_b, b_addr) = seed(&b.0, &[&f], slow);
+    let stop = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+    let (one, two) = (guide(a_addr, stop[0].clone()), guide(b_addr, stop[1].clone()));
+    let e = launch(&Settings { tcp: false, ..settings(&c.0) }, |_| {}).unwrap();
+    e.add(Source { peers: vec![one, two], ..f.0.clone() }).unwrap();
+    let mut r = e.open(f.0.hash, 1, ReadOptions { unverified: false }).unwrap();
+    let here = |a: SocketAddr| e.peers(f.0.hash).unwrap().iter().any(|p| p.addr == a);
+    wait("оба подключены", || {
+        let _ = r.next(0, 1 << 20, Duration::from_millis(50));
+        here(one) && here(two)
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    stop[0].store(true, Relaxed);
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(8) {
+        let _ = r.next(0, 1 << 20, Duration::from_millis(50));
+        assert!(here(one), "замерший пир отключён через {:?}", began.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(here(two));
+    stop[1].store(true, Relaxed);
+    let began = Instant::now();
+    wait("обрыв замечен", || !here(two));
+    assert!(began.elapsed() < Duration::from_secs(10), "ждали {:?}", began.elapsed());
+}
+
+/// Живой, но молчащий пир позвонил второй раз: остаётся первое соединение.
+#[test]
+fn a_silent_living_peer_keeps_its_first_connection() {
+    let b = Dir::new("twice");
+    let f = film(88);
+    let set = settings(&b.0);
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(f.0.clone()).unwrap();
+    let mut first = named(&set, f.0.hash, 0, 5, "de");
+    let n = f.1.len().div_ceil(PIECE);
+    let bits: Vec<u8> = (0..n.div_ceil(8)).map(|i| (0..8).filter(|k| i * 8 + k < n).map(|k| 128 >> k).sum()).collect();
+    say(&mut first, 5, &bits);
+    say(&mut first, 1, &[]);
+    let mut r = e.open(f.0.hash, 1, ReadOptions { unverified: false }).unwrap();
+    let _ = r.next(0, 1 << 20, Duration::from_secs(2)); // просим, а он молчит
+    let hello = [&b"\x13BitTorrent protocol\0\0\0\0\0\x10\0\0"[..], &f.0.hash.0, b"-XX0000-", &data(12, 5)].concat();
+    for _ in 0..8 {
+        let mut second = TcpStream::connect((Ipv4Addr::LOCALHOST, set.port)).unwrap();
+        second.write_all(&hello).unwrap();
+        assert!(left(second, Instant::now()) < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(130));
+    }
+    first.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    while let Ok(n) = first.read(&mut [0; 4096]) {
+        assert!(n > 0, "первое соединение закрыли");
+    }
+    assert_eq!(e.peers(f.0.hash).unwrap().len(), 1);
+}
+
+/// Пир помолчал и сам положил трубку: дорога цела, и перезваниваем как обычно, а не тут же.
+#[test]
+fn a_peer_that_left_is_not_called_at_once() {
+    let b = Dir::new("left");
+    let f = film(87);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls2 = calls.clone();
+    let addr = callee(&f, move |n, mut c, film| {
+        calls2.store(n, std::sync::atomic::Ordering::Relaxed);
+        give(&mut c, film, 8);
+        std::thread::sleep(Duration::from_secs(3));
+        c.shutdown(std::net::Shutdown::Both).unwrap();
+    });
+    let e = launch(&Settings { utp: false, ..settings(&b.0) }, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    let mut r = e.open(f.0.hash, 1, ReadOptions { unverified: false }).unwrap();
+    let mut left = None;
+    while left.is_none_or(|t: Instant| t.elapsed() < Duration::from_secs(2)) {
+        let _ = r.next(1 << 20, 1 << 20, Duration::from_millis(100));
+        if left.is_none() && calls.load(std::sync::atomic::Ordering::Relaxed) == 1 && e.peers(f.0.hash).unwrap().is_empty() {
+            left = Some(Instant::now());
+        }
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// Единственный пир долго занят и молчит, но жив: соединения с ним не рвём (№10, №58). Наши блоки он тоже не читает.
+#[test]
+fn a_silent_but_living_peer_is_not_dropped() {
+    let b = Dir::new("lazy");
+    let f = film(84);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls2 = calls.clone();
+    let addr = callee(&f, move |n, mut c, film| {
+        calls2.store(n, std::sync::atomic::Ordering::Relaxed);
+        give(&mut c, film, 8);
+        // Просит у нас то, что сам прислал, и не читает: его окно заполняется, и отправленное нами не уходит.
+        say(&mut c, 2, &[]);
+        std::thread::sleep(Duration::from_millis(1500));
+        for i in 0..13u32 {
+            say(&mut c, 6, &[0, i % 4 * 16384, 16384].map(u32::to_be_bytes).concat());
+        }
+        std::thread::sleep(Duration::from_secs(9));
+        give(&mut c, film, usize::MAX);
+    });
+    let e = launch(&Settings { utp: false, ..settings(&b.0) }, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    let began = Instant::now();
+    assert!(read(&*e, f.0.hash, 1, 0, false) == f.1[..f.2[0]]);
+    assert!(began.elapsed() > Duration::from_secs(8));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
 /// Обе стороны умеют и с шифром, и без: выбирает та, которой позвонили, и по умолчанию выбирает без шифра.
 #[test]
 fn called_side_chooses_the_cipher() {
@@ -1131,12 +1358,95 @@ fn called_side_chooses_the_cipher() {
         let (a, b) = (Dir::new("choice-a"), Dir::new("choice-b"));
         let f = film(82);
         let (_s, addr) = seed(&a.0, &[&f], |s| s.encrypt_incoming = cipher);
-        // Звонящему его собственная настройка ничего не меняет.
-        let e = launch(&Settings { tcp, utp: !tcp, encrypt_incoming: !cipher, ..settings(&b.0) }, |_| {}).unwrap();
+        // Звонящему его собственная настройка ничего не меняет. Шифр он предлагает, только если велели звонить с ним.
+        let e = launch(&Settings { tcp, utp: !tcp, encrypt_incoming: !cipher, plain_first: false, ..settings(&b.0) }, |_| {}).unwrap();
         e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
         assert!(read(&*e, f.0.hash, 2, 0, true) == f.1[f.2[0]..]);
         let peers = e.peers(f.0.hash).unwrap();
         assert!(peers.len() == 1 && peers[0].encrypted == cipher && peers[0].utp != tcp, "TCP {tcp}, шифр {cipher}: {peers:?}");
+    }
+}
+
+/// С шифром: один из раздающих уходит посреди закачки, сеть останавливают тоже на ходу. Байты верны, ничего не виснет.
+#[test]
+fn an_encrypted_peer_leaves_in_the_middle() {
+    for tcp in [true, false] {
+        let (a, b, c) = (Dir::new("leaves-a"), Dir::new("leaves-b"), Dir::new("leaves-c"));
+        let f = film(87);
+        let tune = |s: &mut Settings| (s.encrypt, s.up_limit) = (true, 512 << 10);
+        let ((first, one), (second, two)) = (seed(&a.0, &[&f], tune), seed(&b.0, &[&f], tune));
+        let e = launch(&Settings { tcp, utp: !tcp, encrypt: true, ..settings(&c.0) }, |_| {}).unwrap();
+        e.add(Source { peers: vec![one, two], ..f.0.clone() }).unwrap();
+        std::thread::scope(|t| {
+            let player = t.spawn(|| read(&*e, f.0.hash, 1, 0, true));
+            wait("оба отдают", || e.peers(f.0.hash).unwrap().iter().filter(|p| p.encrypted && p.useful > 150_000).count() == 2);
+            assert!(!player.is_finished());
+            first.stop();
+            assert!(player.join().unwrap() == f.1[..f.2[0]], "TCP {tcp}");
+        });
+        let mut r = e.open(f.0.hash, 2, ReadOptions { unverified: true }).unwrap();
+        wait("второй файл пошёл", || r.next(0, 1 << 20, Duration::from_millis(300)).unwrap().is_some());
+        e.stop();
+        second.stop();
+    }
+}
+
+/// Собеседник, который кладёт трубку, а если `rude` нет — молчит в неё. Записываем, какие звонки были без шифра.
+fn hears(rude: bool) -> (SocketAddr, Arc<std::sync::Mutex<Vec<bool>>>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (addr, calls) = (l.local_addr().unwrap(), Arc::new(std::sync::Mutex::new(vec![])));
+    let calls2 = calls.clone();
+    std::thread::spawn(move || {
+        let mut held = vec![];
+        for c in l.incoming() {
+            let (mut c, mut b) = (c.unwrap(), [0; 20]);
+            let plain = c.read_exact(&mut b).is_ok() && b == *b"\x13BitTorrent protocol";
+            calls2.lock().unwrap().push(plain);
+            if !rude {
+                held.push(c);
+            }
+        }
+    });
+    (addr, calls)
+}
+
+/// Сами звоним сначала без шифра, а не приняли или промолчали в ответ — сразу с шифром. Настройка меняет порядок на ходу.
+#[test]
+fn calls_go_without_the_cipher_first() {
+    assert!(Settings::default().plain_first);
+    for (rude, first) in [(true, true), (true, false), (false, true)] {
+        let (addr, calls) = hears(rude);
+        let b = Dir::new("plain-first");
+        let f = film(85);
+        let mut set = Settings { utp: false, plain_first: first, ..settings(&b.0) };
+        set.tuning.handshake_timeout = Duration::from_secs(1);
+        let e = launch(&set, |_| {}).unwrap();
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        wait("второй звонок", || calls.lock().unwrap().len() >= 2);
+        assert_eq!(calls.lock().unwrap()[..2], [first, !first], "кладёт трубку: {rude}");
+        if rude {
+            let n = calls.lock().unwrap().len();
+            set.plain_first = !first;
+            assert!(e.configure(&set).unwrap());
+            wait("звонок по-новому", || calls.lock().unwrap().len() > n);
+            assert_eq!(calls.lock().unwrap()[n], !first);
+        }
+    }
+}
+
+/// Пир признаёт только шифр: до него доходим вторым звонком.
+#[test]
+fn a_peer_that_wants_the_cipher_is_reached() {
+    for tcp in [true, false] {
+        let (a, b) = (Dir::new("strict-a"), Dir::new("strict-b"));
+        let f = film(86);
+        let (_s, addr) = seed(&a.0, &[&f], |s| s.encrypt = true);
+        let e = launch(&Settings { tcp, utp: !tcp, ..settings(&b.0) }, |_| {}).unwrap();
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        let began = Instant::now();
+        assert!(read(&*e, f.0.hash, 2, 0, true) == f.1[f.2[0]..]);
+        assert!(began.elapsed() < Duration::from_secs(5), "TCP {tcp}: {:?}", began.elapsed());
+        assert!(e.peers(f.0.hash).unwrap()[0].encrypted);
     }
 }
 
@@ -1316,7 +1626,8 @@ fn spare_addresses_follow_the_setting() {
     wait("сто двадцать адресов", || known() == 120);
 }
 
-/// Соединился и молчит: сколько ждать, решает `handshake_timeout`. Уходим мы сами, поэтому это не отказ и сразу не перезваниваем.
+/// Соединился и молчит: сколько ждать, решает `handshake_timeout`. Уходим мы сами, поэтому это не отказ и сразу не
+/// перезваниваем. Второй звонок с шифром после молчания в ответ на открытый проверяет `calls_go_without_the_cipher_first`.
 #[test]
 fn a_silent_peer_is_left_after_the_time_in_the_settings() {
     let a = Dir::new("handshake");
@@ -1324,7 +1635,7 @@ fn a_silent_peer_is_left_after_the_time_in_the_settings() {
     let quiet = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     quiet.set_nonblocking(true).unwrap();
     let addr = quiet.local_addr().unwrap();
-    let mut set = Settings { utp: false, ..settings(&a.0) };
+    let mut set = Settings { utp: false, plain_first: false, ..settings(&a.0) };
     set.tuning.handshake_timeout = Duration::from_secs(1);
     let e = launch(&set, |_| {}).unwrap();
     let began = Instant::now();
@@ -1625,4 +1936,79 @@ fn repeated_falls_heal_too() {
     e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
     assert!(read(&*e, f.0.hash, 2, 0, false) == f.1[f.2[0]..]);
     e.stop();
+}
+
+/// Кто звонил: стоит на этом адресе, отвечать не умеет.
+fn doorbell(on: std::net::IpAddr) -> (SocketAddr, Arc<std::sync::Mutex<Vec<std::net::IpAddr>>>) {
+    let l = std::net::TcpListener::bind((on, 0)).unwrap();
+    let (at, seen) = (l.local_addr().unwrap(), Arc::new(std::sync::Mutex::new(vec![])));
+    let list = seen.clone();
+    std::thread::spawn(move || {
+        while let Ok((_, from)) = l.accept() {
+            crate::disk::lock(&list).push(from.ip());
+        }
+    });
+    (at, seen)
+}
+
+/// Адреса, с которых за `secs` секунд позвонили пиру и трекеру; оба стоят на `on`.
+fn callers(on: Ipv4Addr, secs: u64, set: impl Fn(&mut Settings), tune: fn(&mut crate::net::Net)) -> [Vec<std::net::IpAddr>; 2] {
+    let dir = Dir::new("callers");
+    let ((peer, a), (tracker, b)) = (doorbell(on.into()), doorbell(on.into()));
+    let mut s = Settings { utp: false, ..settings(&dir.0) };
+    set(&mut s);
+    let e = launch(&s, tune).unwrap();
+    e.add(Source { peers: vec![peer], trackers: vec![format!("http://{tracker}/announce")], ..film(97).0 }).unwrap();
+    let till = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < till && [&a, &b].iter().any(|l| crate::disk::lock(l).is_empty()) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    e.stop();
+    [a, b].map(|l| crate::disk::lock(&l).clone())
+}
+
+/// На машине несколько сетей, пирам отдали одну: и звоним с её адреса.
+#[test]
+fn calls_leave_from_the_address_for_peers() {
+    let us = Ipv4Addr::new(127, 0, 0, 2);
+    let [peer, tracker] = callers(Ipv4Addr::LOCALHOST, 20, |s| s.listen = Some((us, s.port).into()), |_| {});
+    let right = |l: &[std::net::IpAddr]| !l.is_empty() && l.iter().all(|a| *a == us);
+    assert!(right(&peer) && right(&tracker), "пиру позвонили с {peer:?}, трекер спросили с {tracker:?}");
+}
+
+/// Назначенного адреса на машине уже нет (VPN отключился) или он другого вида: не звоним никому, а не с другого адреса.
+#[test]
+fn no_calls_past_the_address_for_peers() {
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and_then(|()| s.local_addr()));
+    let Some(std::net::IpAddr::V4(card)) = probe.ok().map(|a| a.ip()) else {
+        return eprintln!("пропущено: у машины нет сети");
+    };
+    assert!(callers(card, 20, |_| {}, |_| {}).iter().all(|l| !l.is_empty()), "без назначенного адреса до {card} дозвонились");
+    let gone: fn(&mut crate::net::Net) = |n| n.w.set.listen = Some("192.0.2.7:1".parse().unwrap());
+    let other: fn(&mut crate::net::Net) = |n| n.w.set.listen = Some("[2001:db8::7]:1".parse().unwrap());
+    for tune in [gone, other] {
+        let got = callers(card, 3, |_| {}, tune);
+        assert!(got.iter().all(Vec::is_empty), "{got:?}");
+    }
+    // Самой машине позвонить можно: наружу это не выходит, а с адреса карты Windows туда не пускает.
+    assert!(callers(Ipv4Addr::LOCALHOST, 20, |_| {}, gone).iter().all(|l| !l.is_empty()));
+}
+
+/// Прокси бывает и на этой машине: к нему идём, как раньше, наружу выходит он.
+#[test]
+fn the_proxy_is_reached_from_any_address() {
+    let (port, _) = crate::proxy::tests::socks5();
+    let proxy = ts_contract::Proxy { url: format!("socks5://127.0.0.1:{port}"), mode: ProxyMode::All };
+    let got =
+        callers(Ipv4Addr::LOCALHOST, 20, |s| s.proxy = Some(proxy.clone()), |n| n.w.set.listen = Some("192.0.2.7:1".parse().unwrap()));
+    assert!(got.iter().all(|l| !l.is_empty()), "{got:?}");
+}
+
+/// Адрес не задан или «любой» — его выбирает система.
+#[test]
+fn without_an_address_the_system_chooses() {
+    for ip in [None, Some(Ipv4Addr::UNSPECIFIED)] {
+        let got = callers(Ipv4Addr::LOCALHOST, 20, |s| s.listen = ip.map(|ip| (ip, s.port).into()), |_| {});
+        assert!(got.iter().all(|l| !l.is_empty() && l.iter().all(|a| *a == Ipv4Addr::LOCALHOST)), "{ip:?}: {got:?}");
+    }
 }

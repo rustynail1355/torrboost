@@ -130,6 +130,8 @@ struct Tracker {
     /// Раньше срока, если пиров мало: когда можно и сколько раз уже приходили.
     early: u64,
     hurried: u32,
+    /// В последний раз ответил отказом: он на связи.
+    refused: bool,
     /// Хоть раз ответил: о начале закачки он знает.
     told: bool,
     /// Назван самой раздачей, а не взят из общих списков.
@@ -154,7 +156,7 @@ impl Tracker {
                 m.extend(key);
                 // Адрес IPv6 втрое длиннее: 200 не поместились бы в наш приёмный пакет.
                 m.extend(if self.v6 { 100u32 } else { 200 }.to_be_bytes());
-                m.extend(me.port.to_be_bytes());
+                m.extend(if self.v6 { me.port6 } else { me.port }.to_be_bytes());
                 mail.put(*to, &m);
             }
             Stage::Rest | Stage::Away => {}
@@ -170,6 +172,7 @@ impl Tracker {
     fn answered(&mut self, r: &Result<Reply, Miss>, now: u64) {
         self.rest(r.as_ref().ok().map(|r| r.every), now);
         self.told |= r.is_ok();
+        self.refused = matches!(r, Err(Miss::Refused(_)));
         let soon = match r {
             Ok(r) if self.ours() => {
                 let pause = if self.hurried < EARLY_TIMES { EARLY } else { LATER };
@@ -191,6 +194,7 @@ impl Tracker {
     /// `every` — через сколько секунд трекер просил прийти снова; `None` — не ответил.
     fn rest(&mut self, every: Option<u64>, now: u64) {
         self.fails = if every.is_some() { 0 } else { self.fails + 1 };
+        self.refused = false;
         let wait = every.map_or((30 << self.fails.min(6)).min(1800), |s| s.clamp(60, 1800));
         (self.stage, self.at) = (Stage::Rest, now + wait * SEC);
         self.early = self.at;
@@ -244,7 +248,7 @@ impl Search {
             helpers,
             tx,
             rx,
-            key: four(),
+            key: crate::find::key().to_be_bytes(),
             asked: HashSet::new(),
             trackers: vec![],
             walks,
@@ -271,6 +275,7 @@ impl Search {
                     early: 0,
                     hurried: 0,
                     told: false,
+                    refused: false,
                     own: false,
                 };
                 let udp = u.starts_with("udp://");
@@ -283,6 +288,19 @@ impl Search {
     /// Какие из трекеров назвала сама раздача; остальные — общие.
     pub fn own(&mut self, list: &[String]) {
         self.trackers.iter_mut().for_each(|t| t.own |= list.contains(&t.url));
+    }
+
+    /// Трекеры и чем закончился последний вопрос: ответил (хоть бы и отказом), не ответил, ещё ждём.
+    pub fn health(&self) -> impl Iterator<Item = (&str, Option<bool>)> {
+        self.trackers.iter().map(|t| {
+            let done = matches!(t.stage, Stage::Rest) && t.at > 0;
+            (&t.url[..], if t.fails > 0 { Some(t.refused) } else { (t.told || done).then_some(true) })
+        })
+    }
+
+    /// Поиск в DHT идёт прямо сейчас.
+    pub fn searching(&self) -> bool {
+        self.walks.iter().any(|w| w.now.is_some())
     }
 
     /// Узлы DHT, которые нам отвечали.
@@ -459,6 +477,7 @@ impl Search {
             }
             (_, 3) => {
                 t.rest(None, now);
+                t.refused = true;
                 self.say(i, format_args!("отказ"));
             }
             _ => {}
@@ -628,6 +647,7 @@ impl Walk {
         self.tell(&r, me, now);
         let mut shelf = lock(&me.nodes);
         r.tokens.iter().for_each(|t| shelf.good(t.0));
+        shelf.answered[self.v6 as usize] = Some(r.tokens.len());
         // Не ответил никто — значит, сети нет, узлы не виноваты.
         let silent = |a: &&Addr| !r.tokens.is_empty() && r.asked.contains_key(a) && !r.heard.contains(&owner(a));
         r.saved.iter().filter(silent).for_each(|a| shelf.bad(a));
@@ -635,7 +655,7 @@ impl Walk {
         r.tokens.sort_by_cached_key(|t| far(&t.0.0, &me.ih));
         for (n, t) in r.tokens.iter().take(TOLD) {
             let mut m = [&b"d1:ad2:id20:"[..], &self.id, b"9:info_hash20:", &me.ih].concat();
-            m.extend_from_slice(format!("4:porti{}e5:token{}:", me.port, t.len()).as_bytes());
+            m.extend_from_slice(format!("4:porti{}e5:token{}:", if self.v6 { me.port6 } else { me.port }, t.len()).as_bytes());
             m.extend_from_slice(t);
             m.extend_from_slice(b"e1:q13:announce_peer1:t2:an1:y1:qe");
             mail.put(n.1, &m);
@@ -687,11 +707,13 @@ impl Walk {
         }
         let (field, one) = if self.v6 { ("nodes6", 18) } else { ("nodes", 6) };
         let peers = get(a, "values").into_iter().flat_map(list).filter_map(text).filter(|v| v.len() == one);
-        out.extend(peers.flat_map(|v| packed(v, self.v6)).filter(|a| r.found.len() < 2 * ANSWER && r.found.insert(*a)));
+        let honest = find::told_by(from.ip(), &me.road.public);
+        out.extend(peers.flat_map(|v| packed(v, self.v6)).filter(|a| r.found.len() < 2 * ANSWER && honest(a) && r.found.insert(*a)));
         for c in get(a, field).and_then(text).unwrap_or_default().chunks_exact(20 + one).take(16) {
             let (Some(&a), Ok(id)) = (packed(&c[20..], self.v6).first(), c[..20].try_into()) else { continue };
             // Свой же сервер ответом не обманешь: запрос к нему бесполезен.
             if crate::dial::fit(&a)
+                && honest(&a)
                 && me.net.allowed(&a)
                 && !me.road.blocked.has(a.ip())
                 && r.nodes.len() < 1000
@@ -715,6 +737,7 @@ mod tests {
                 ih: [1; 20],
                 id: [2; 20],
                 port: 0x1234,
+                port6: 0x1234,
                 node: [3; 20],
                 net: Net { own_port: 9, v6: false },
                 road: Default::default(),
@@ -765,6 +788,7 @@ mod tests {
         let no = m.buf[12..16].to_vec();
         assert!(s.input(to, &answer(&no, 1, &[&[0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0][..], &[9, 9, 9, 9, 0, 80]].concat()), &mut m, now));
         assert_eq!(s.found, ["9.9.9.9:80".parse().unwrap()]);
+        assert_eq!(s.health().next().unwrap().1, Some(true));
         // Придём через названные 768 с. Молчит — повтор через 4 с, ещё через 8 с отстаём, новая попытка через минуту.
         now += 767 * SEC;
         assert_eq!(step(&mut s, now), 0);
@@ -954,6 +978,33 @@ mod tests {
         assert_eq!((asked.contains(&live.1), s.found.len()), (true, 1));
         let shelf = lock(&s.me.nodes);
         assert_eq!((shelf.all(false).count(), shelf.silent_ones()), (51, 50));
+    }
+
+    /// Чужой узел DHT называет домашние адреса: ни пирами, ни узлами их не считаем. Домашнему узлу верим.
+    #[test]
+    fn strangers_in_the_dht_do_not_lead_home() {
+        for (from, ours) in [("9.0.0.7:7", false), ("192.168.1.7:7", true)] {
+            let a: Addr = from.parse().unwrap();
+            let mut s = search(true);
+            let mut m = Mail::default();
+            s.hint(a, &mut m);
+            let no = s.walks[0].now.as_ref().unwrap().no;
+            let node = |n: u8, ip: [u8; 4]| [&[n; 20][..], &ip, &[0, 80]].concat();
+            let nodes = [node(1, [192, 168, 1, 1]), node(2, [9, 9, 9, 9])].concat();
+            let peers = [&b"6:"[..], &[192, 168, 1, 1, 0, 80], b"6:", &[10, 0, 0, 2, 0, 80], b"6:", &[8, 8, 4, 4, 0, 80]].concat();
+            let r = [&b"d1:rd2:id20:"[..], &[5; 20], b"5:nodes52:", &nodes, b"5:token1:x6:valuesl", &peers, b"ee1:t4:", &no, b"1:y1:re"]
+                .concat();
+            assert!(s.input(a, &r, &mut m, 100 * SEC));
+            let mut found: Vec<String> = s.found.iter().map(|a| a.to_string()).collect();
+            found.sort();
+            let mut nodes: Vec<String> = s.walks[0].now.as_ref().unwrap().nodes.iter().map(|n| n.1.to_string()).collect();
+            nodes.sort();
+            if ours {
+                assert_eq!((found, nodes.len()), (vec!["10.0.0.2:80".into(), "192.168.1.1:80".into(), "8.8.4.4:80".into()], 2));
+            } else {
+                assert_eq!((found, nodes), (vec!["8.8.4.4:80".to_string()], vec!["9.9.9.9:80".to_string()]));
+            }
+        }
     }
 
     /// Закрытая раздача в DHT не ищется и не объявляется, даже если поиск начался до описания.

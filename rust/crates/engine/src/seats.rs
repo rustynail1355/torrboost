@@ -706,6 +706,7 @@ pub(crate) mod tests {
             dht: false,
             nodes: vec![],
             encrypt: false,
+            cipher: Default::default(),
             found: vec![],
             meta: None,
             pick,

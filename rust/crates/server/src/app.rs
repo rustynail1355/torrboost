@@ -6,7 +6,7 @@ use crate::gate::Gate;
 use crate::guard::{Guard, cors, preflight};
 use crate::home::Home;
 use crate::library::{Card, Library};
-use crate::{cache, guard, links, m3u, pages, sites, state, stranger, stream, upload, version, viewed, zeros};
+use crate::{cache, check, guard, links, m3u, pages, sites, state, stranger, stream, upload, version, viewed, zeros};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -44,6 +44,8 @@ pub struct App {
     pub(crate) changing: Mutex<()>,
     /// Часть настроек качалки ждёт перезапуска.
     pub(crate) engine_waits: AtomicBool,
+    /// Почему качалка не запущена, если дело не в ошибке файла: страница скажет об этом рядом с ошибками.
+    pub(crate) no_engine: std::sync::OnceLock<&'static str>,
 }
 
 pub fn json(v: &impl Serialize) -> Response {
@@ -118,6 +120,7 @@ impl App {
             exit,
             changing: Mutex::default(),
             engine_waits: AtomicBool::default(),
+            no_engine: Default::default(),
         })
     }
 
@@ -177,14 +180,24 @@ impl App {
     }
 
     /// Раз в секунду записывает в базу раздачи, у которых появилось описание, и закрывает те, что
-    /// никому не нужны. Поток уходит вместе с сервером.
+    /// никому не нужны. Пока идёт просмотр, не даёт компьютеру уснуть. Поток уходит вместе с сервером.
     pub fn watch_idle(self: &Arc<App>) -> std::io::Result<()> {
         let app = Arc::downgrade(self);
         let watch = move || {
+            let mut awake = ts_sys::Awake::default();
             for second in 0u64.. {
                 std::thread::sleep(Duration::from_secs(1));
                 let Some(app) = app.upgrade() else { return };
                 app.lib.save_ready();
+                let playing = app.lib.playing(Instant::now());
+                if awake.set(playing) {
+                    let what = if playing {
+                        "Идёт просмотр, компьютер не уснёт"
+                    } else {
+                        "Просмотра нет, компьютеру снова можно спать"
+                    };
+                    crate::log!("{what}; читателей: {}", app.lib.viewers());
+                }
                 if ts_modules::HAS_VIEWED && second % 3600 == 0 {
                     match app.viewed.sweep(app.conf.now().num("server.viewed_days") as u64) {
                         Ok(0) => {}
@@ -246,6 +259,7 @@ impl App {
             ("POST", "/password") => self.first_password(r).unwrap_or_else(|e| e),
             ("GET", "/state") => state::state(self, r),
             ("POST", "/speed") => state::speed(self, r).unwrap_or_else(|e| e),
+            ("POST", "/check") => check::check(self, r).unwrap_or_else(|e| e),
             ("GET" | "HEAD", p) if p.starts_with("/play/") => stream::play(self, r),
             ("GET", p) if p == "/playlist" || p.starts_with("/playlist/") => m3u::one(self, r),
             ("GET", "/playlistall/all.m3u") => m3u::all(self, r),
@@ -513,6 +527,9 @@ mod tests {
         assert!(app.ready().is_err() && app.engine_waits.load(std::sync::atomic::Ordering::Relaxed));
         let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
         assert!(app.lib.engine().unwrap().add(ts_engine::link(magnet, None).unwrap()).is_err());
+        assert!(app.all_problems().is_empty());
+        app.no_engine.set("ОШИБКА: адреса нет").unwrap();
+        assert_eq!(app.all_problems(), ["адреса нет"]);
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -661,6 +678,7 @@ mod tests {
             "/password",
             "/state",
             "/speed",
+            "/check",
             "/playlistall/all.m3u",
             "/download/1",
             "/torrent/upload",
@@ -691,6 +709,7 @@ mod tests {
             "/ffp/status",
             "/gst/settings",
             "/subs/x/1",
+            "/audio/x/1",
             "/нет/такого",
             "//torrents",
             "/Torrents",
@@ -969,6 +988,8 @@ mod tests {
             "Referer: https://a.bylampa.online/x\r\n",
             "Origin: http://my.example:81\r\n",
             "Origin: null\r\nReferer: http://lampa.land/\r\n",
+            "Referer: http://127.0.0.1/\r\nX-Lampa-Origin: http://lampa.click/\r\n",
+            "x-lampa-origin: https://a.my.example\r\n",
         ] {
             for (m, p) in [("GET", "/echo"), ("OPTIONS", "/torrents"), ("GET", "/stream"), ("GET", "/нет")] {
                 let (code, text) = s.ask(m, p, h, "");
@@ -976,6 +997,7 @@ mod tests {
             }
         }
         assert_eq!(s.code("GET", "/echo", "Origin: http://other.example\r\n", ""), 200);
+        assert_eq!(s.code("GET", "/echo", "X-Lampa-Origin: http://lampa.mx/\r\n", ""), 200);
         let lists = |w: &str, b: &str, r: &str| serde_json::json!({"whitelist": w, "blacklist": b, "referers": r}).to_string();
         let evil = "Origin: http://evil.example\r\n";
         assert_eq!((s.code("GET", "/waf", evil, ""), s.code("POST", "/waf", evil, &lists("", "", ""))), (403, 403));
@@ -1033,7 +1055,7 @@ mod tests {
             assert_eq!(ask("POST", "/torrents", h, &rem.replace("rem", "set")), code, "set {h}");
             assert_eq!(ask("POST", "/torrent/upload", h, ""), if code == 200 { 400 } else { code }, "upload {h}");
             assert_eq!(ask("GET", "/modules", h, ""), code, "modules {h}");
-            for p in ["/modules", "/speed"] {
+            for p in ["/modules", "/speed", "/check"] {
                 assert_eq!(ask("POST", p, h, "{}"), if code == 200 { 415 } else { code }, "{p} {h}");
             }
         }

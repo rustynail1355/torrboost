@@ -70,6 +70,19 @@ pub fn first_len(b: &[u8]) -> Option<usize> {
     end(b, 0, 0)
 }
 
+/// Имя раздачи: читаемое (`name.utf-8`), если автор его положил. Обычное бывает в кодировке его системы.
+fn title(info: &[u8]) -> Option<String> {
+    let plain = get(info, "name").and_then(text)?;
+    let good = get(info, "name.utf-8").and_then(text).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| !s.is_empty());
+    Some(good.map_or_else(|| String::from_utf8_lossy(plain).into(), String::from))
+}
+
+/// То же для пути файла. `None` — читаемого нет или оно испорчено.
+fn good_path(p: &[u8]) -> Option<String> {
+    let parts = list(p).map(|v| std::str::from_utf8(text(v)?).ok().filter(|s| !s.is_empty())).collect::<Option<Vec<_>>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 /// Больше трекеров из одной раздачи не берём.
 const TRACKERS: usize = 100;
 /// Пределы раздачи: имя повторяется в пути каждого файла, а карта блоков растёт с размером.
@@ -157,7 +170,7 @@ pub fn file(t: &[u8]) -> Option<Source> {
             trackers.push(u);
         }
     }
-    let name = String::from_utf8_lossy(get(info, "name").and_then(text)?).into();
+    let name = title(info)?;
     Some(Source { ih: sha1(&[info]), name, trackers, peers: vec![], info: info.to_vec() })
 }
 
@@ -180,25 +193,32 @@ impl Layout {
     pub fn new(i: &[u8]) -> Option<Layout> {
         let hashes = get(i, "pieces").and_then(text)?.to_vec();
         let piece_len = get(i, "piece length").and_then(int)?;
-        let name = String::from_utf8_lossy(get(i, "name").and_then(text)?).to_string();
+        let name = title(i)?;
         let (mut files, mut total, mut names) = (vec![], 0u64, 0);
         match get(i, "files") {
             Some(l) => {
                 for f in list(l) {
                     let len = get(f, "length").and_then(int)?;
                     let path = get(f, "path")?;
-                    names += size_of::<FileInfo>() + name.len() + path.len();
+                    let good = get(f, "path.utf-8").unwrap_or_default();
+                    names += size_of::<(Option<String>, FileInfo)>() + name.len() + path.len() + good.len();
                     if names > NAMES {
                         return None;
                     }
-                    let path: Vec<_> = list(path).filter_map(text).map(String::from_utf8_lossy).collect();
-                    files.push(FileInfo { path: format!("{name}/{}", path.join("/")), off: total, len });
+                    let path = list(path).filter_map(text).map(String::from_utf8_lossy).collect::<Vec<_>>().join("/");
+                    // Показываем читаемый путь, а место в списке — по обычному: номера файлов у приложений
+                    // и отметки «просмотрено» не должны съехать.
+                    let (path, plain) = match good_path(good) {
+                        Some(good) => (good, Some(path)),
+                        None => (path, None),
+                    };
+                    files.push((plain, FileInfo { path: format!("{name}/{path}"), off: total, len }));
                     total = total.checked_add(len)?;
                 }
             }
             None => {
                 total = get(i, "length").and_then(int)?;
-                files.push(FileInfo { path: name.clone(), off: 0, len: total });
+                files.push((None, FileInfo { path: name.clone(), off: 0, len: total }));
             }
         }
         let sane = piece_len % BLOCK as u64 == 0 && (BLOCK as u64..=MAX_PIECE).contains(&piece_len) && (1..=MAX_TOTAL).contains(&total);
@@ -207,7 +227,11 @@ impl Layout {
         }
         // Имя раздачи у всех одно: сравнивать его каждый раз — секунды на раздаче из ста тысяч файлов.
         let common = if files.len() > 1 { name.len() + 1 } else { 0 };
-        files.sort_by(|a, b| natural(&a.path[common..]).cmp(natural(&b.path[common..])));
+        fn key((plain, f): &(Option<String>, FileInfo), common: usize) -> &str {
+            plain.as_deref().unwrap_or(&f.path[common..])
+        }
+        files.sort_by(|a, b| natural(key(a, common)).cmp(natural(key(b, common))));
+        let files = files.into_iter().map(|(_, f)| f).collect();
         Some(Layout { name, files, hashes, piece_len, total })
     }
 }
@@ -254,6 +278,47 @@ mod tests {
         // карта блоков: 800 тысяч кусков по 256 МиБ
         assert!(Layout::new(&info(&format!("6:lengthi{}e", 800_000u64 << 28), 1, 1 << 28, 800_000)).is_none());
         assert!(Layout::new(&info(&format!("6:lengthi{}e", 1000u64 << 24), 1, 1 << 24, 1000)).is_some());
+    }
+
+    /// Старые раздачи хранят имена в своей кодировке, а рядом кладут их же в UTF-8. Показываем вторые,
+    /// но порядок файлов прежний: по номерам хранятся отметки «просмотрено» и ссылки приложений.
+    #[test]
+    fn readable_names_keep_the_order() {
+        let s = |t: &[u8]| [format!("{}:", t.len()).as_bytes(), t].concat();
+        let one = |raw: &[u8], utf: Option<&[u8]>| {
+            let utf = utf.map_or(vec![], |u| [&s(b"path.utf-8")[..], b"l", &s(u), b"e"].concat());
+            [&b"d6:lengthi1e4:pathl"[..], &s(raw), b"e", &utf, b"e"].concat()
+        };
+        let torrent = |files: &[u8], utf: &[u8]| {
+            let utf = if utf.is_empty() { vec![] } else { [s(b"name.utf-8"), s(utf)].concat() };
+            [&b"d5:filesl"[..], files, b"e4:name", &s(b"\xd4"), &utf, b"12:piece lengthi16384e6:pieces20:", &[0; 20], b"e"].concat()
+        };
+        let show = |i: &[u8]| {
+            let l = Layout::new(i).unwrap();
+            (l.name, l.files.into_iter().map(|f| (f.path, f.off)).collect::<Vec<_>>())
+        };
+        // по обычным именам порядок «1, 2, 3», по читаемым был бы обратный
+        let files = [one(b"1\xff", Some("в".as_bytes())), one(b"3", Some("а".as_bytes())), one(b"2", Some("б".as_bytes()))].concat();
+        let all = |n: &str, f: [&str; 3]| {
+            (n.to_string(), vec![(format!("{n}/{}", f[0]), 0), (format!("{n}/{}", f[1]), 2), (format!("{n}/{}", f[2]), 1)])
+        };
+        assert_eq!(show(&torrent(&files, "Фильм".as_bytes())), all("Фильм", ["в", "б", "а"]));
+        // пустые и испорченные поля не лучше обычных
+        let bad = [one(b"1", Some(b"\xff")), one(b"3", Some(b"")), one(b"2", None)].concat();
+        assert_eq!(show(&torrent(&bad, b"\xff")), all("\u{fffd}", ["1", "2", "3"]));
+        assert_eq!(show(&torrent(&bad, b"")), all("\u{fffd}", ["1", "2", "3"]));
+        // единственный файл, и то же имя — у ещё не открытой раздачи
+        let single = [
+            &b"d6:lengthi1e4:name1:\xd4"[..],
+            &s(b"name.utf-8"),
+            &s("Кино.mkv".as_bytes()),
+            b"12:piece lengthi16384e6:pieces20:",
+            &[0; 20],
+            b"e",
+        ];
+        let single = single.concat();
+        assert_eq!(show(&single), ("Кино.mkv".into(), vec![("Кино.mkv".into(), 0)]));
+        assert_eq!(file(&[b"d4:info", &single[..], b"e"].concat()).unwrap().name, "Кино.mkv");
     }
 
     #[test]

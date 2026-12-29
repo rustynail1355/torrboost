@@ -42,6 +42,8 @@ pub struct Line {
     pub val: Val,
     /// В строке ошибка, `val` — обычное значение.
     pub bad: bool,
+    /// Только для `[network] listen`: адрес назвали, но с ошибкой. Качать со всех вместо него нельзя.
+    pub lost: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +65,9 @@ pub struct Conf {
     vars: Vars,
 }
 
+const NO_LISTEN: &str = "Запущенный с такой строкой, сервер качать не будет, чтобы не выйти в сеть мимо этого адреса. \
+     Исправьте её и перезапустите сервер";
+const ANY_LISTEN: &str = "Адреса здесь нет: запущенный с такой строкой, сервер качает на всех, порт — из строки port раздела [peers]";
 const SKIPPED: &str = "Строка пропущена";
 const FIRST: &str = "Действует первая строка";
 const NO_VAR: &str = "Переменная не создана";
@@ -79,7 +84,8 @@ fn is_section(s: &str) -> bool {
 
 /// Заголовок раздела, в котором потеряна скобка или обе.
 pub(crate) fn broken_head(line: &str) -> bool {
-    let bare = !line.contains('=') && (line.ends_with(']') || is_section(&line.to_lowercase()));
+    // `listen [fd00::2]` — адрес, а не заголовок: пропустить его вместе с разделом значило бы качать мимо VPN.
+    let bare = !line.contains('=') && !is_listen(line) && (line.ends_with(']') || is_section(&line.to_lowercase()));
     head(line).is_none() && (line.starts_with('[') || bare)
 }
 
@@ -146,6 +152,16 @@ impl Default for Conf {
             vars: Vars::new(),
         }
     }
+}
+
+pub(crate) fn is_listen(line: &str) -> bool {
+    line.split(|c: char| c.is_whitespace() || c == ':').next().is_some_and(|w| w.eq_ignore_ascii_case("listen"))
+}
+
+/// В строке `[network] listen` назван хоть какой-то адрес, пусть и с ошибкой. Пустая и `:50000` не называют никакого:
+/// защищать нечего, и качаем, как без строки.
+fn names_address(val: &str) -> bool {
+    !val.is_empty() && !val.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Conf {
@@ -230,6 +246,10 @@ impl Conf {
             if section != "vars" {
                 key = key.to_lowercase(); // `Password = yes` и `Allow = …` не должны молча пропасть
             }
+            if key != "listen" && section == "network" && is_listen(line) {
+                c.listen_astray(n, line);
+                continue;
+            }
             if key.is_empty() {
                 c.problem(n, "", "нужна запись вида «имя = значение»", SKIPPED);
                 continue;
@@ -254,7 +274,15 @@ impl Conf {
                 _ => name.clone(),
             };
             if !seen.insert(name.clone()) {
-                c.problem(n, &shown, "задано второй раз", FIRST);
+                let mut instead = FIRST;
+                // Первая строка пустая, а адрес назван здесь: ради него и не качаем.
+                if name == "network.listen"
+                    && names_address(val)
+                    && let Some(l) = find(&name).and_then(|i| c.set[i].as_mut()).filter(|l| l.bad)
+                {
+                    (l.lost, instead) = (true, NO_LISTEN);
+                }
+                c.problem(n, &shown, "задано второй раз", instead);
                 continue;
             }
             if hidden {
@@ -402,6 +430,19 @@ impl Conf {
         }
     }
 
+    /// `listen 10.8.0.2:50000` без знака «=»: адрес задать хотели, и все адреса вместо него не годятся.
+    fn listen_astray(&mut self, n: usize, line: &str) {
+        let Some(i) = find("network.listen") else { return };
+        let l = self.set[i].get_or_insert(Line { text: String::new(), val: usual(i), bad: true, lost: false });
+        l.lost |= l.bad && names_address(line["listen".len()..].trim());
+        let instead = match (l.bad, l.lost) {
+            (false, _) => SKIPPED,
+            (_, true) => NO_LISTEN,
+            _ => ANY_LISTEN,
+        };
+        self.problem(n, "network.listen", "нужна запись вида «listen = 192.168.1.10:50000»", instead);
+    }
+
     fn problem(&mut self, line: usize, name: &str, what: impl Into<String>, instead: impl Into<String>) {
         self.problems.push(Problem { line, name: name.into(), what: what.into(), instead: instead.into() });
     }
@@ -417,6 +458,9 @@ impl Conf {
         let got =
             if val.is_empty() && !k.def.is_empty() { Err("значение не указано".into()) } else { k.parse(val, &self.vars) };
         let bad = got.is_err();
+        // Адрес могли назвать и выше, в строке без «=»: пустая его не отменяет.
+        let above = self.set[i].as_ref().is_some_and(|l| l.lost);
+        let lost = name == "network.listen" && bad && (above || names_address(val));
         let val_ok = got.unwrap_or_else(|e| {
             let mut instead = format!("Взято обычное значение: {}", if k.def.is_empty() { "не задано" } else { k.def });
             if matches!(name, "cache.place" | "cache.path") {
@@ -426,10 +470,13 @@ impl Conf {
             if name.starts_with("network.proxy") {
                 instead += ". Пока здесь ошибка, а прокси задан, сервер не качает, чтобы не выйти в сеть мимо него";
             }
+            if name == "network.listen" {
+                instead = if lost { NO_LISTEN } else { ANY_LISTEN }.into();
+            }
             self.problem(n, name, e, instead);
             usual(i)
         });
-        self.set[i] = Some(Line { text: val.into(), val: val_ok, bad });
+        self.set[i] = Some(Line { text: val.into(), val: val_ok, bad, lost });
     }
 
     fn var(&mut self, key: &str, val: &str) -> Result<(), String> {

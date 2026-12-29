@@ -34,6 +34,11 @@ pub fn memory() -> Option<u64> {
     os::memory()
 }
 
+/// Сколько байт ещё можно записать в папку: место, которое диск бережёт для администратора, не в счёт.
+pub fn free(dir: &Path) -> Option<u64> {
+    os::free(dir)
+}
+
 /// Когда включили систему, секунды от 1970 года; 0 — неизвестно.
 pub fn booted() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();

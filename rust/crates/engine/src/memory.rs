@@ -6,8 +6,12 @@ use crate::disk::lock;
 use crate::nodes::Shelf;
 use crate::rules::{SEC, now, unix};
 use std::collections::HashMap;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
 use ts_contract::Tuning;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -44,9 +48,20 @@ pub struct Memory {
     strikes: HashMap<IpAddr, u32>,
     dirty: bool,
     terms: Terms,
+    /// Запись, которая идёт сейчас, и когда она началась.
+    job: Option<(Receiver<io::Result<()>>, u64)>,
+    /// Сколько записей подряд не удалось и раньше какого времени не повторяем.
+    fails: u32,
+    again: u64,
 }
 
 const DAY: u64 = 86400;
+/// Запись не удалась: повтор через столько, каждый следующий вдвое позже, но не реже раза в 16 минут.
+const AGAIN: u64 = 60 * SEC;
+/// Столько ждёт записи остановка: диск бывает зависшим.
+const LAST: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 3 });
+/// Пишет кто-то один: запись, которая застряла при прошлой остановке, не должна лечь поверх новой.
+static ONE: Mutex<()> = Mutex::new(());
 
 /// Раздел `[known_peers]`, времена в секундах.
 #[derive(Clone, Copy)]
@@ -246,17 +261,64 @@ impl Memory {
         }
     }
 
-    /// Пишем рядом и переименовываем: при сбое останется прежний файл.
+    /// Пишет новое в стороне: сброс на диск занимает и секунды, а сетевой поток ждать не может. Не удалось — помним, что
+    /// список не записан, и пробуем снова, не дожидаясь новых пиров.
     pub fn save(&mut self, path: &Path, nodes: &Shelf) {
+        self.wait(Duration::ZERO);
+        if self.job.is_none() && now() >= self.again {
+            self.write(path, nodes);
+        }
+    }
+
+    /// То же при остановке: дождаться записи и паузу после ошибки не выдерживать.
+    pub fn finish(&mut self, path: &Path, nodes: &Shelf) {
+        let till = Instant::now() + LAST;
+        self.wait(LAST);
+        if self.job.is_none() {
+            self.write(path, nodes);
+            self.wait(till.saturating_duration_since(Instant::now()));
+        }
+        if self.job.is_some() {
+            crate::log!("память о пирах: диск не отвечает, последние изменения могли не записаться");
+        }
+    }
+
+    fn write(&mut self, path: &Path, nodes: &Shelf) {
         let mut nodes = lock(nodes);
         if !(std::mem::take(&mut self.dirty) | nodes.dirty) {
             return;
         }
         nodes.written();
         let dht = Some(nodes.text()).filter(|t| !t.is_empty()).map_or(String::new(), |t| DHT.to_string() + &t);
-        let new = path.with_extension("txt.new");
-        if let Err(e) = std::fs::write(&new, self.text() + &dht).and_then(|_| std::fs::rename(&new, path)) {
-            crate::log!("память о пирах не записана: {e}");
+        let (path, text, (tx, rx)) = (path.to_owned(), self.text() + &dht, channel());
+        crate::find::spawn("peers", move || {
+            let _one = lock(&ONE);
+            let _ = tx.send(ts_sys::save(&path, text.as_bytes()));
+        });
+        self.job = Some((rx, now()));
+    }
+
+    /// Чем кончилась запись; ждёт её не дольше `d`.
+    fn wait(&mut self, d: Duration) {
+        let Some((rx, began)) = self.job.take() else { return };
+        let r = match rx.recv_timeout(d) {
+            Err(RecvTimeoutError::Timeout) => return self.job = Some((rx, began)),
+            r => r.unwrap_or_else(|_| Err(io::Error::other("поток записи не запустился"))),
+        };
+        let Err(e) = r else {
+            if std::mem::take(&mut self.fails) > 0 {
+                crate::log!("память о пирах снова записывается");
+            }
+            return;
+        };
+        self.dirty = true;
+        self.again = began + (AGAIN << self.fails.min(4));
+        self.fails += 1;
+        // Диск бывает полон неделями: в обычный журнал — один раз.
+        if self.fails == 1 {
+            crate::log!("память о пирах не записана, попробую ещё: {e}");
+        } else {
+            ts_sys::debug!("память о пирах не записана, попытка {}: {e}", self.fails);
         }
     }
 }
@@ -311,18 +373,18 @@ mod tests {
         let good = |m: &Memory| m.rank("192.0.2.1:6881".parse().unwrap()) == Some(0);
         let (mut m, n) = read();
         assert!(good(&m) && lock(&n).all(false).count() == 0);
-        m.save(&path, &n);
+        m.finish(&path, &n);
         assert!(!std::fs::read_to_string(&path).unwrap().contains("dht"), "узлов нет — и раздела нет");
         let (a, b) = (([0xab; 20], "9.0.0.1:5".parse().unwrap()), ([1; 20], "[2001:db8::1]:5".parse().unwrap()));
         lock(&n).good(a);
         lock(&n).good(b);
         assert!(lock(&n).hurry(), "первые узлы ждать минуту не должны");
-        m.save(&path, &n);
+        m.finish(&path, &n);
         // Иначе сетевой поток переписывал бы файл на каждом круге.
         assert!(!lock(&n).hurry() && !lock(&n).dirty);
         let kept = dir.join("kept.txt");
         std::fs::rename(&path, &kept).unwrap();
-        m.save(&path, &n);
+        m.finish(&path, &n);
         assert!(!path.exists(), "нового нет — не пишем");
         std::fs::rename(&kept, &path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -332,6 +394,24 @@ mod tests {
         assert!(!n.hurry() && !n.dirty, "только что прочитали: записывать нечего");
         assert_eq!(n.all(false).chain(n.all(true)).copied().collect::<Vec<_>>(), [a, b]);
         assert!(good(&m) && m.rec.len() == 1, "строки узлов за пиров не приняты");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Место кончилось и появилось: список записан, хотя ничего нового за это время не случилось.
+    #[test]
+    fn disk_error_does_not_lose_the_list() {
+        let dir = std::env::temp_dir().join(format!("ts-memory-full-{}", std::process::id()));
+        let path = dir.join("peers.txt");
+        let (mut m, n) = (Memory::default(), Shelf::default());
+        m.mark_good(A, 6881);
+        m.finish(&path, &n); // папки нет
+        std::fs::create_dir_all(&dir).unwrap();
+        m.save(&path, &n);
+        assert!(m.job.is_none() && m.dirty && m.again > now(), "сразу не повторяем");
+        m.again = 0;
+        m.save(&path, &n);
+        m.wait(LAST);
+        assert!(std::fs::read_to_string(&path).is_ok_and(|t| t.contains("good 192.0.2.1 6881")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

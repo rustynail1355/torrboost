@@ -53,7 +53,7 @@ This repository holds two versions built from the same code. The download engine
 | What is missing | — | HTTPS, DLNA, search, subtitles and transcoding in the browser, watched marks and resume positions in Kodi add-ons, network discovery and the other modules |
 | Docker image | about 33 MB | about 8.5 MB |
 | Memory with no torrents | 4.7 MB | 3.5 MB |
-| What to download | the archive for your system or `torrserver-boost-3.0.1-docker-….tar.gz` | `torrserver-boost-mini-3.0.1-docker-….tar.gz` or the Android app, `torrserver-boost-mini-3.0.1-android.apk` |
+| What to download | the archive for your system or `torrserver-boost-3.1.0-docker-….tar.gz` | `torrserver-boost-mini-3.1.0-docker-….tar.gz` or the Android app, `torrserver-boost-mini-3.1.0-android.apk` |
 
 If unsure, take Boost: modules that are off do not run. The load during playback is the same, as the [measurements](#measurements) show. Mini has not been run with Kodi yet.
 
@@ -64,9 +64,9 @@ Files are on the [releases](https://github.com/rustynail1355/torrserver-boost/re
 **Docker:**
 
 ```sh
-docker load -i torrserver-boost-3.0.1-docker-amd64.tar.gz
+docker load -i torrserver-boost-3.1.0-docker-amd64.tar.gz
 docker run -d --name torrserver --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 \
-  -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:3.0.1-amd64
+  -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:3.1.0-amd64
 ```
 
 For Mini, replace `torrserver-boost` with `torrserver-boost-mini` in both commands; for ARM, replace `amd64` with `arm64`. Keep `0.0.0.0:` in front of the port: without it Docker opens the port over IPv6 too, and a stranger from the internet may look like a home device to the server. Disk cache, variables and updating are covered in the [image guide](rust/docker/image/README.en.md).
@@ -78,9 +78,11 @@ mkdir -p ~/torrserver
 ./torrserver --path ~/torrserver
 ```
 
-**Android and TVs (experimental):** install `torrserver-boost-mini-3.0.1-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains Boost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
+To have the server start with the computer, run `sudo sh install.sh --local` in the unpacked folder: it installs the program as a systemd service. Updating, going back to the previous version and removal are described in the [installation guide](rust/linux/README.md) (in Russian).
 
-**Windows:** unpack the archive and run `torrserver.exe --path C:\torrserver`. The program is not digitally signed, so Windows may warn you and an antivirus may take it for malware: Kaspersky did that to one of our earlier builds. You can check the file against `SHA256SUMS` on the release page.
+**Android and TVs (experimental):** install `torrserver-boost-mini-3.1.0-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains Boost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
+
+**Windows:** unpack the archive and run `torrserver.exe --path C:\torrserver`. The program is not digitally signed, so Windows may warn you and an antivirus may take it for malware: Kaspersky did that to one of our earlier builds. You can check the file against `SHA256SUMS` on the release page. Started with a double click or with `--tray`, the program shows an icon near the clock instead of a black window: its menu opens the web page, stops the server, turns on starting at sign-in and exits. With a double click, the settings are kept next to the program; without a window, the log goes to `torrserver.log` beside them. While something is playing, the computer does not go to sleep by itself.
 
 Open `http://localhost:8090`, or `http://computer-address:8090` from another device. Put the same address into your app in place of TorrServer's.
 
@@ -102,12 +104,13 @@ We compared features with MatriX.152 by running the two servers side by side. Al
 - **Torrents and watched marks are not carried over.** The server neither reads nor changes `config.db`.
 - **Access is stricter.** By default only the home network is let in; add others with the `allow` line in the `[server]` section of `torrserver.conf`. Other websites open in your browser cannot change settings or delete torrents, but they can see the list and add torrents: apps like Lampa rely on that. Through the server such a website can also reach devices on your home network and, if Jackett search is on, see its key.
 - **Private torrents** (from trackers that require registration) are not looked up in DHT, the shared network for finding peers: some trackers ban people for that. If the tracker is silent, there will be no peers.
+- **Binding to a VPN address is not full protection.** With an address in the `listen` line of the `[network]` section, calls to peers and tracker requests go out from it, and without that address the server does not download. Name lookups (DNS), modules, links to .torrent files and the downloaded tracker list are not bound to it and may bypass the VPN. For full protection, let the whole server reach the internet only through the VPN.
 - **Transcoding uses `ffmpeg`,** not GStreamer.
 - **Watched marks are kept for 30 days.** You can change that; 0 means forever.
 - **The Telegram bot** answers only `/id` while its list of allowed people is empty.
 - **The watched .torrent folder** is not turned on by itself in Docker.
 - **The page has two languages** instead of seven.
-- **There are no** installers, no systemd service and no Docker image for 32-bit ARM.
+- **There is no** installer for Windows and no Docker image for 32-bit ARM. On Linux a script installs the server as a systemd service, see [Run](#run).
 - **The version number is our own.** Some apps do not recognise it: TorrServer Adder and Melange do not connect, TorrServe on Android hides some features. For them, turn on `as_torrserver` on the page and the server will call itself a regular TorrServer.
 
 The log, `--help` and the comments in the settings file are in Russian for now.
@@ -120,9 +123,11 @@ Since 27 December 2026 the server has been running in my home on one mini PC: Li
 - **ARM:** the 32-bit Linux version was tested on one device, the TV box in the table. The 64-bit one was tested only in an emulator.
 - **Android:** on the TV box with a 32-bit system we ran the `linux-armv7` file. The `android-arm64` file is a command-line program and has not been run on a real device.
 - **The Android app** is experimental. On the same TV box, Android 14, we tested starting, stopping and autostart after a reboot; changing the port was tested only in an emulator. It has not been run on 64-bit devices, TVs or other Android versions. With the screen off, a TV may cut network access for apps, and the server will stop responding.
-- **Windows:** on real Windows 11 the server was run on one computer, with an artificial torrent and without a real player. The rest was tested through Wine.
+- **Windows:** on real Windows 11 the server was run on one computer, with an artificial torrent and without a real player. The rest, including the icon near the clock, starting at sign-in and keeping the computer awake during playback, was tested through Wine.
+- **Installation on Linux as a service** was tested only in a container with Debian 13.
+- **A real router and a VPN:** opening the port, reopening it after the router restarts, NAT-PMP and PCP, connection loss and binding to a VPN address were tested only on our test bench.
 - **Firefox, Safari and real phones.**
-- **Apps.** TorrServe, Lampa and Kodi add-ons were checked by their code and requests; the apps themselves were not run.
+- **Apps.** TorrServe, Lampa and Kodi add-ons were checked by their code and requests; the apps themselves were not run. Soundtracks kept in separate files were not tried in Lampa itself either.
 - **Modules with real devices and services:** network discovery, DLNA, HTTPS and Media Station X on a TV, Telegram, Jackett, TMDB, transcoding with Lampa, WebDAV in Windows and macOS, AI assistants.
 
 If a torrent has only one or two peers, the film may not start or may stall.

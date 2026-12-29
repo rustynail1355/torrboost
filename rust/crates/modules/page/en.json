@@ -76,8 +76,8 @@
    "Apps find the server by themselves, no address needed."
   ],
   "subtitles": [
-   "External subtitles",
-   "Lampa gets subtitles found inside the torrent."
+   "External subtitles and audio",
+   "Lampa gets subtitles and voice-overs that are separate files in the torrent."
   ],
   "mediainfo": [
    "Track details",
@@ -243,7 +243,7 @@
   ],
   "peers.upnp": [
    "Open the port for me",
-   "Ask the router to open the port (UPnP)."
+   "Ask the router to open the port: UPnP first, then NAT-PMP."
   ],
   "peers.upload": [
    "Share what you have",
@@ -288,6 +288,10 @@
   "peers.encrypt_incoming": [
    "Encrypt incoming peers",
    "For peers that can do both. Harder for your provider to spot torrents, no fewer peers, but more CPU load."
+  ],
+  "peers.plain_first": [
+   "Call without encryption first",
+   "Encrypts only for peers that refuse a plain call. Less CPU load, but easier for your provider to spot torrents. Ignored with Encrypted only."
   ],
   "trackers.mode": [
    "Shared trackers",
@@ -658,7 +662,7 @@
  "turnoff": "Turn off",
  "webgone": "The web page is off. To bring it back, change web = no to web = yes in the [modules] section of torrserver.conf and restart the server.",
  "isset": "set",
- "problems": "Errors in torrserver.conf; default values are used instead of these lines:",
+ "problems": "Errors in the settings; default values are used unless stated otherwise:",
  "saveh": "Playback will stop for a few seconds after saving.",
  "saving": "Saving…",
  "cancel": "Cancel",
@@ -832,5 +836,51 @@
  "pfind": "Find a poster",
  "pclr": "Remove poster",
  "pnone": "No poster found",
- "plang": "Poster language"
+ "plang": "Poster language",
+ "check": "Check",
+ "checkt": "Connection and disk space",
+ "checkh": "Looks at whether the peer port is open, whether the router, DHT and trackers answer, and whether the cache has enough space. The router is asked again, which takes up to 15 seconds. The check does not contact third-party sites.",
+ "checking": "Checking, up to 15 seconds…",
+ "chkok": "fine",
+ "chkbad": "needs attention",
+ "chkunknown": "cannot tell",
+ "chkn": {
+  "port": "Connections from the internet",
+  "router": "Router",
+  "dht": "Peer search (DHT)",
+  "trackers": "Trackers",
+  "disk": "Cache space"
+ },
+ "chk": {
+  "port_in": "The port is open: connections from the internet so far: {count}.",
+  "port_old": "There were connections from the internet, but the last one was {minutes} min ago. Whether the port is open now cannot be seen. Open a torrent with many peers and try again in a few minutes.",
+  "router_direct": "No router is needed: this device has its own internet address. If nobody connects, allow port {port} in its firewall.",
+  "port_wait": "The router has opened the port, but nobody has connected from the internet yet. The server cannot test this from outside. Open a torrent with many peers and try again in a few minutes.",
+  "port_grey": "The port is most likely closed from outside: your router has no internet address of its own, it is seen as the internal address {wan}. This happens when the provider keeps many customers behind one address, or with two routers in a row. Downloads still work, but some peers cannot reach you. A public address from the provider would help.",
+  "port_unknown": "Nobody has connected from the internet yet, and the router has not confirmed that the port is open. If you forwarded port {port} by hand, open a torrent with many peers and try again in a few minutes.",
+  "port_proxy": "Peers go through the proxy, so there are no incoming connections. This is expected.",
+  "router_open": "The router opened port {port} using {by}.",
+  "router_outer": "From outside it is {outer}, and peers are told that number.",
+  "router_hand": "The router does not open the port itself, but the port is open: connections arrive.",
+  "router_silent": "The router did not answer UPnP or NAT-PMP. Turn UPnP on in the router settings, or forward the peer port by hand; then set a fixed number in “Port” in the “Peers” group. In Docker without host networking the router is not visible, so the port is forwarded by hand there too.",
+  "router_refused": "The router did not open the port. Its answer: {why}. If port {port} is taken by another device, set another number in “Port” in the “Peers” group. If the router does not let programs open ports, forward the port on it by hand.",
+  "router_off": "The server does not ask the router to open the port: this is off in the “Peers” group, or the server listens on this computer only.",
+  "router_wait": "The router has not answered yet. Try again in a minute.",
+  "router_proxy": "Peers go through the proxy, the router is not needed.",
+  "dht_ok": "Works, nodes that answered in the last search: {count}.",
+  "dht_silent": "No node answered in the last search. The router or the provider may be blocking UDP, or there is no internet. Peers can only be found through trackers.",
+  "dht_idle": "Nothing has been searched since the start. Open a torrent and try again.",
+  "dht_wait": "The search has just begun. Try again in a minute.",
+  "dht_off": "Off in the settings, peers are only found through trackers.",
+  "dht_proxy": "Does not work through a proxy, so it is off. Trackers find the peers.",
+  "trackers_ok": "{good} of {all} answered. Some public trackers are always silent, that is normal.",
+  "trackers_silent": "None of {all} answered. Check that the device with the server has internet access. If it does, the provider may be blocking trackers: a proxy in the “Network” group can help.",
+  "trackers_idle": "No open torrents with trackers. Open a torrent and try again.",
+  "trackers_wait": "No answers yet. Try again in a minute.",
+  "disk_ok": "{free} free, enough for the cache.",
+  "disk_tight": "{free} free, but the cache may take another {need}. Free some space or make the cache smaller.",
+  "disk_full": "Only {free} left on the disk: playback may stop and torrents may not be saved. Free some space.",
+  "disk_memory": "The cache is in memory, up to {size}. It needs no disk.",
+  "disk_unknown": "The system did not say how much space is free."
+ }
 }

@@ -130,12 +130,18 @@ impl App {
         format!("{:x}", h.finish())
     }
 
+    /// Что показать человеку: ошибки файла и причина, по которой качалка не запущена.
+    pub(crate) fn all_problems(&self) -> Vec<String> {
+        let why = self.no_engine.get().map(|w| w.trim_start_matches("ОШИБКА: ").to_string());
+        why.into_iter().chain(self.conf.problems()).collect()
+    }
+
     fn conf_state(&self) -> Response {
         let stamp = self.conf_stamp(); // раньше списка: чужая запись между ними даст лишний отказ, а не чужую отмену
         let mut items = self.conf.items();
         items.retain(|i| ts_modules::HAS_VIEWED || !["server.viewed_days", "server.keep_position"].contains(&i.key.as_str()));
         json(&js!({
-            "items": items, "problems": self.conf.problems(), "read_only": self.conf.read_only(),
+            "items": items, "problems": self.all_problems(), "read_only": self.conf.read_only(),
             "undo": self.conf.undo_lines(), "can_restart": true, "port": self.own_port.to_string(),
             "engine_waiting": self.engine_waits.load(Relaxed), "stamp": stamp,
         }))
