@@ -10,33 +10,34 @@ Watch torrents right away instead of waiting for the download: the server fetche
 
 ## Measurements
 
-| Where | Server | Start | Seeking | Stalls per run | CPU, cores | Memory |
-|---|---|---|---|---|---|---|
-| **Mini PC**, live torrents, cache on disk | TorrServer | 10.8 s | 1.8 s | 1.4 s | 0.96 | 87 MB |
-| | **Boost** | **4.6 s** | **1.3 s** | **0.1 s** | **0.32** | **14 MB** |
-| **A quarter of a core**, simulated, 64 MB cache in memory | TorrServer | 2.2 s | 7.0 s | 9.5 s | 0.22 | 294 MB |
-| | **Boost Mini** | **1.3 s** | **1.1 s** | **none** | **0.08** | **77 MB** |
-| **Cores 8 times slower**, simulated, 64 MB cache in memory | TorrServer | 3.3 s | 8.3 s | 26.2 s | 0.16 | 292 MB |
-| | **Boost Mini** | **0.9 s** | **1.0 s** | **none** | **0.06** | **77 MB** |
-| **Android TV box**, ARM, live torrents, 256 MB cache in memory | TorrServer | 16.3 s | 1.7 s | 6.3 s | 0.87 | 650 MB |
-| | **Boost** | **4.6 s** | **1.4 s** | **none** | **0.21** | **275 MB** |
-| **Windows 11**, artificial torrent inside the PC, 64 MB cache in memory | TorrServer | 3.0 s | 0.8 s | none | 0.08 | 280 MB |
-| | **Boost** | **2.6 s** | 0.8 s | none | **0.04** | **74 MB** |
+| Where | Server | Start | Seeking | Stalls per run | CPU, cores | Program memory | Cache in memory |
+|---|---|---|---|---|---|---|---|
+| **Mini PC**, live torrents, cache on disk | TorrServer | 10.8 s | 1.8 s | 1.4 s | 0.96 | 87 MB | — |
+| | **Boost**, 27 Dec build | **4.6 s** | **1.3 s** | **0.1 s** | **0.32** | **14 MB** | — |
+| **A quarter of a core**, simulated, 64 MB cache limit | TorrServer | 2.7 s | 6.0 s | 19.1 s | 0.24 | 250 MB | 62 MB |
+| | **Boost Mini 3.1.0** | **1.4 s** | **1.1 s** | **none** | **0.08** | **12 MB** | 62 MB |
+| **Cores 8 times slower**, simulated, 64 MB cache limit | TorrServer | 4.1 s | 6.9 s | 51.6 s | 0.11 | 180 MB | 41 MB |
+| | **Boost Mini 3.1.0** | **1.0 s** | **1.1 s** | **none** | **0.06** | **16 MB** | 60 MB |
+| **Android TV box**, ARM, live torrents, 256 MB cache limit | TorrServer | 16.3 s | 1.7 s | 6.3 s | 0.87 | about 390 MB, calculated | up to 256 MB |
+| | **Boost 3.0.0** | **4.6 s** | **1.4 s** | **none** | **0.21** | **about 20 MB, calculated** | up to 256 MB |
+| **Windows 11**, artificial torrent inside the PC, 64 MB cache limit | TorrServer | 3.1 s | 0.9 s | none | 0.11 | 203 MB | 74 MB |
+| | **Boost 3.1.0** | **2.6 s** | **0.8 s** | none | **0.05** | **7 MB** | 67 MB |
 
 **Boost and Mini perform the same during playback: on the mini PC, the TV box and Windows, the differences in CPU, memory and seeking are within measurement error.**
 
-TorrServer is version MatriX.152. The mini PC is a Core i5-7260U: 8 pairs of runs. The TV box is a Ugoos SK1 (Amlogic S5, 5 cores), a powerful one: 3 pairs of runs. The films on both were 77 and 103 Mbit/s. The Windows PC is a Core i5-12400: a 50 Mbit/s film, 7 runs of each server. "Simulated" means a server CPU slowed down on purpose, not a real device: an artificial torrent, an 88 Mbit/s film, 2–3 runs. Compare neighbouring rows only: conditions differ, and a cache kept in memory is counted in the Memory column.
+TorrServer is version MatriX.152. The mini PC is a Core i5-7260U: 8 pairs of runs. The TV box is a Ugoos SK1 (Amlogic S5, 5 cores), a powerful one: 3 pairs of runs. The films on both were 77 and 103 Mbit/s. The Windows PC is a Core i5-12400: a 50 Mbit/s film, 2 runs of each server. "Simulated" means a server CPU slowed down on purpose, not a real device: an artificial torrent, an 88 Mbit/s film, 2 runs of each server. Compare neighbouring rows only: conditions differ. Total memory is the last two columns added together.
 
 <details>
 <summary>More about the measurements</summary>
 
-- **The numbers** are medians; stalls are the average per run. On the mini PC, the TV box and Windows, start is counted from adding the torrent; in the simulation, from pressing "watch" with peers already connected. Playback began after 20 MB, or after two seconds of film in the simulation; seeking is a long jump, timed to the same amount, or to 5 MB on Windows. Memory is the program's own memory, the highest value in a run. On Windows it is private bytes; the working set, taken in two runs, was 226 MB for TorrServer and 80 MB for Boost.
+- **The numbers** are medians; stalls are the average per run. On the mini PC, the TV box and Windows, start is counted from adding the torrent; in the simulation, from pressing "watch" with peers already connected. Playback began after 20 MB, or after two seconds of film in the simulation; seeking is a long jump, timed to the same amount, or to 5 MB on Windows. Memory is taken at the moment when the most was in use.
+- **Program memory and cache:** in the simulation and on Windows, the server's whole own memory and the amount of film data in its cache were recorded every 3 seconds; program memory is the difference. On the TV box the cache was not recorded, so the figure is calculated: total memory, 650 MB for TorrServer and 275 MB for Boost, minus a full 256 MB cache. If the cache was not full, the program used more. On the mini PC the cache is on disk, so there is nothing to subtract. On Windows memory means private bytes.
 - **Mini PC:** Linux, Docker, 2 cores and a 350 Mbit/s cap for each server; they took turns going first; the pairs used are those where both servers had at least 20 connected peers on average. Both servers had our home settings. Start times vary widely: 7.1–19.8 s for TorrServer and 1.7–11.0 s for Boost.
 - **TV box:** Android 14, 32-bit system, 1 Gbit/s cable, a limit of 50 peers with at least 20 connected, screen off; the servers took turns going first. Another computer read the film over the network; the box itself did not play it. TorrServer stalled in two runs of three, for 7.4 and 11.5 s. Start depends heavily on the torrent: 6.6–25.9 s for TorrServer and 4.4–7.5 s for Boost.
-- **Windows:** the torrent and the server were on one computer, with no internet involved; 13 peers were sending and 12 were silent, all over TCP. Each run played 25 seconds; memory comes from 5 of the 7 runs. Do not compare these rows with live torrents.
+- **Windows:** the torrent and the server were on one computer, with no internet involved; 13 peers were sending and 12 were silent, all over TCP. Each run played 25 seconds. Do not compare these rows with live torrents.
 - **Boost and Mini:** 7 pairs on the mini PC under the same peer condition, 3 on the TV box, 7 runs each on Windows. With live torrents, Mini's median start was longer: 7.3 s against 4.2 on the mini PC and 5.8 against 4.2 on the TV box. The spread within each version is larger than that difference: on the mini PC, 1.6–12.4 s for Mini and 2.5–16.6 s for Boost.
-- **Simulation:** 50 peers, all using uTP. With half a core, and with cores five times slower, neither server stalled. A real low-power device may use 2–3 times more CPU than the simulation showed.
-- **Builds:** release 3.0.0 on the TV box and Windows, files `linux-armv7` and `windows-amd64`. Against TorrServer on the mini PC and in the simulation, development builds from 27 and 28 December 2026. Boost and Mini were compared on 3.0.0; Mini for the TV box and Windows was built from the same code and is not in the release.
+- **Simulation:** 50 peers, all using uTP. TorrServer's stalls were 26.9 and 11.3 s on a quarter of a core, 54.4 and 48.8 s on the slow cores. With half a core, and with cores five times slower, neither server stalled; that was tested on a build from 28 December 2026. A real low-power device may use 2–3 times more CPU than the simulation showed.
+- **Builds:** release 3.1.0 on Windows and in the simulation, measured on 29 December 2026. Release 3.0.0 on the TV box, file `linux-armv7`. On the mini PC, development builds from 27 December 2026, before release 3.0.0. Boost and Mini were compared on 3.0.0; Mini for the TV box and Windows was built from the same code and is not in the release.
 
 Your numbers will differ; if you measure, please send them.
 
