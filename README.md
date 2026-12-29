@@ -50,11 +50,11 @@ This repository holds two versions built from the same code. The download engine
 | | Boost | Boost Mini |
 |---|---|---|
 | For whom | most people | those who watch in a separate player and want only the essentials |
-| What is inside | everything under "Features" | server, web page, password |
+| What is inside | everything under "Features" | server, web page, full downloads, password |
 | What is missing | — | HTTPS, DLNA, search, subtitles and transcoding in the browser, watched marks and resume positions in Kodi add-ons, network discovery and the other modules |
 | Docker image | about 33 MB | about 8.5 MB |
 | Memory with no torrents | 4.7 MB | 3.5 MB |
-| What to download | the archive for your system or `torrserver-boost-3.1.0-docker-….tar.gz` | `torrserver-boost-mini-3.1.0-docker-….tar.gz` or the Android app, `torrserver-boost-mini-3.1.0-android.apk` |
+| What to download | the archive for your system or `torrserver-boost-3.2.0-docker-….tar.gz` | `torrserver-boost-mini-3.2.0-docker-….tar.gz` or the Android app, `torrserver-boost-mini-3.2.0-android.apk` |
 
 If unsure, take Boost: modules that are off do not run. The load during playback is the same, as the [measurements](#measurements) show. Mini has not been run with Kodi yet.
 
@@ -65,9 +65,9 @@ Files are on the [releases](https://github.com/rustynail1355/torrserver-boost/re
 **Docker:**
 
 ```sh
-docker load -i torrserver-boost-3.1.0-docker-amd64.tar.gz
+docker load -i torrserver-boost-3.2.0-docker-amd64.tar.gz
 docker run -d --name torrserver --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 \
-  -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:3.1.0-amd64
+  -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:3.2.0-amd64
 ```
 
 For Mini, replace `torrserver-boost` with `torrserver-boost-mini` in both commands; for ARM, replace `amd64` with `arm64`. Keep `0.0.0.0:` in front of the port: without it Docker opens the port over IPv6 too, and a stranger from the internet may look like a home device to the server. Disk cache, variables and updating are covered in the [image guide](rust/docker/image/README.en.md).
@@ -81,7 +81,7 @@ mkdir -p ~/torrserver
 
 To have the server start with the computer, run `sudo sh install.sh --local` in the unpacked folder: it installs the program as a systemd service. Updating, going back to the previous version and removal are described in the [installation guide](rust/linux/README.md) (in Russian).
 
-**Android and TVs (experimental):** install `torrserver-boost-mini-3.1.0-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains Boost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
+**Android and TVs (experimental):** install `torrserver-boost-mini-3.2.0-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains Boost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
 
 **Windows:** unpack the archive and run `torrserver.exe --path C:\torrserver`. The program is not digitally signed, so Windows may warn you and an antivirus may take it for malware: Kaspersky did that to one of our earlier builds. You can check the file against `SHA256SUMS` on the release page. Started with a double click or with `--tray`, the program shows an icon near the clock instead of a black window: its menu opens the web page, stops the server, turns on starting at sign-in and exits. With a double click, the settings are kept next to the program; without a window, the log goes to `torrserver.log` beside them. While something is playing, the computer does not go to sleep by itself.
 
@@ -91,6 +91,8 @@ Open `http://localhost:8090`, or `http://computer-address:8090` from another dev
 
 - Several torrents and players at once, seeking, preload, magnet links and .torrent files, playlists, watched marks.
 - Cache in memory or on disk.
+- **Full downloads:** a film or a season as ordinary files in your folder. Watching comes first: the server downloads only while the viewer has enough buffered. Downloaded files play from the disk, without the internet. It turns on when you set the folder, which must already exist: the server does not create it. The "Downloads" tab on the page works like a torrent client: queue, speed, files, peers, trackers. Mini has it too.
+- **The next episode** starts downloading in advance and opens at once. It needs a cache of 384 MB, or 640 MB for torrents with 16 MB pieces, and does not work with the default 64 MB.
 - Speed that follows the buffer, if you turn it on: downloads fast while little is buffered ahead of the player, then eases off. You set the rules.
 - Web page in English and Russian: torrents, playback in the browser, settings with hints, a speed test.
 - **On from the start:** subtitles from the torrent, track information, discovery on the home network (apps find the server by themselves), site blocking (pages on your list cannot reach the server).
@@ -127,6 +129,7 @@ Since 27 December 2026 the server has been running in my home on one mini PC: Li
 - **Windows:** on real Windows 11 the server was run on one computer, with an artificial torrent and without a real player. The rest, including the icon near the clock, starting at sign-in and keeping the computer awake during playback, was tested through Wine.
 - **Installation on Linux as a service** was tested only in a container with Debian 13.
 - **A real router and a VPN:** opening the port, reopening it after the router restarts, NAT-PMP and PCP, connection loss and binding to a VPN address were tested only on our test bench.
+- **Full downloads** were tried with live torrents on one mini PC only, in two short runs; long use and real Windows have not been tested. **The next episode** was confirmed only on our test bench with artificial torrents.
 - **Firefox, Safari and real phones.**
 - **Apps.** TorrServe, Lampa and Kodi add-ons were checked by their code and requests; the apps themselves were not run. Soundtracks kept in separate files were not tried in Lampa itself either.
 - **Modules with real devices and services:** network discovery, DLNA, HTTPS and Media Station X on a TV, Telegram, Jackett, TMDB, transcoding with Lampa, WebDAV in Windows and macOS, AI assistants.
@@ -164,11 +167,30 @@ TorrServer Boost is a separate project. TorrServer's authors are not responsible
 
 ## Security and responsibility
 
+- **A typo in `torrserver.conf` means the default value.** One rule for every line, no exceptions: the server starts, the bad line has no effect, and the log and the page say which line it is. So a typo can remove protection: in the `password` line of `[modules]`, the password is asked for only if one is set; in `listen`, the server downloads over every network, bypassing the VPN; in `proxy`, it goes without the proxy. Check the log after editing these lines. The rule does not cover command-line options and Docker variables: with a mistake there the server does not start.
 - Password and HTTPS are there but off; Mini has only the password. The page offers to set a password on the first visit.
+- Without a password, anyone on the home network can change the download folder and write a file to any folder the server can access. If that matters to you, set a password.
 - Do not open port 8090 to the internet even with a password: without HTTPS the password travels as plain text, and Docker or a proxy can make a stranger look like a home device.
 - The password does not cover everything: players open torrents already on the list without it, and DLNA does not ask for it either.
 - The server asks your router to open a port for peers so that downloads are faster. This is a different port, not 8090. Turn it off with `upnp = no` in the `[peers]` section.
-- The program contains no films and no catalogue. Like any torrent client, it uploads what it has downloaded to others; you can turn that off with `upload = no` in `[peers]`, but then many peers will stop sending to you. You are responsible for what you watch and share.
+- The program contains no films and no catalogue. Like any torrent client, it uploads what it has downloaded to others (full downloads until the same amount has been uploaded or a day has passed; you can change this in `[download]`); you can turn that off with `upload = no` in `[peers]`, but then many peers will stop sending to you. You are responsible for what you watch and share.
+
+## How to check that a file is genuine
+
+Starting with 3.2.0, each release has two protections.
+
+- **Signature.** `SHA256SUMS` lists the checksum of every file, and `SHA256SUMS.sig` is its signature. The public keys are in [update-keys.txt](rust/update-keys.txt) and inside the program: the “Update” button refuses anything signed with another key, even if it is on this page.
+- **Locked releases.** Files of a published release cannot be replaced or deleted on GitHub, not even by the author. Such a release is marked “Immutable”.
+
+To check a file yourself, put it in one folder with `SHA256SUMS` and run on Linux:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+On Windows, compare the output of `certutil -hashfile FILE SHA256` with the line in `SHA256SUMS`. With [GitHub CLI](https://cli.github.com) one command checks the file against the locked release: `gh release verify-asset v<number> FILE -R rustynail1355/torrserver-boost`. The signature check with OpenSSL is described in [update.md](rust/docs/update.md).
+
+This proves that the file is the one we published. It does not make Windows trust it: see the next section.
 
 ## Code signing policy
 
@@ -178,6 +200,8 @@ Releases are not signed yet. How the Windows file will be signed, who approves i
 
 | File | Contents |
 |---|---|
+| [Manual](rust/docs/manual.md) | installation, players, every setting, troubleshooting, API; the same text is built into the server, no internet needed |
+| [For AI assistants](rust/docs/llms.txt) | where an assistant that sets the server up for you should start; on your server it is at `/llms.txt` |
 | [rust/torrserver.conf.example](rust/torrserver.conf.example) | every setting explained (in Russian) |
 | [rust/docker/image/README.en.md](rust/docker/image/README.en.md) | Docker image |
 | [rust/README.md](rust/README.md) | building and code layout (in Russian) |

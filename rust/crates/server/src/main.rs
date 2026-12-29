@@ -7,6 +7,7 @@ mod app;
 mod ask;
 mod cache;
 mod check;
+mod downloads;
 mod gate;
 mod guard;
 mod home;
@@ -17,14 +18,18 @@ mod modules;
 mod own;
 mod pages;
 mod requests;
+mod say;
 mod settings;
 mod sites;
 mod state;
 mod status;
 mod stranger;
 mod stream;
+mod swap;
 mod torrs;
 mod tray;
+mod unpack;
+mod update;
 mod upload;
 mod version;
 mod viewed;
@@ -49,12 +54,14 @@ struct Args {
     ui: bool,
     /// Значок рядом с часами вместо чёрного окна; `None` — решаем по тому, как запустили.
     tray: Option<bool>,
+    /// Проба новой версии перед заменой: поработать пять секунд и выйти.
+    trial: bool,
     /// Строки файла настроек, заданные ключами: они главнее файла.
     flags: Vec<(&'static str, String)>,
 }
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { path: ".".into(), reset: false, stay: false, ui: false, tray: None, flags: vec![] };
+    let mut a = Args { path: ".".into(), reset: false, stay: false, ui: false, tray: None, trial: false, flags: vec![] };
     // Переменной, как у TorrServer: ключ бота в командной строке виден всем в списке процессов.
     if let Ok(t) = std::env::var("TS_TELEGRAM_TOKEN")
         && !t.is_empty()
@@ -131,9 +138,17 @@ fn args() -> Result<Args, String> {
             "--dontkill" | "-k" => a.stay = plain? == "yes",
             "--ui" | "-u" => a.ui = plain? == "yes",
             "--tray" if ts_sys::tray::HAS => a.tray = Some(plain? == "yes"),
+            swap::TRIAL => a.trial = true,
             "--help" | "-h" => {
                 println!("{}", version::NAME);
                 absent::help(HELP).filter(|l| ts_sys::tray::HAS || !l.contains("--tray")).for_each(|l| println!("{l}"));
+                std::process::exit(0);
+            }
+            // Когда сервер не запускается, инструкцию больше взять негде.
+            "--manual" => {
+                // Не print!: с `| head` он упал бы, когда читать перестали.
+                let text = ts_modules::manual_text(v.is_some_and(|v| v.to_lowercase().starts_with("ru")));
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes());
                 std::process::exit(0);
             }
             "--as-torrserver" => flag("server.as_torrserver", plain?),
@@ -190,7 +205,12 @@ const HELP: &str = "\
       --https-only         обычный порт закрыть
       --as-torrserver      представляться обычным TorrServer
       --reset-settings     сбросить настройки и выйти
+      --trial              запуститься на пять секунд и выйти: так сервер пробует новую версию, код удачи — 86
+      --manual[=ru]        напечатать полную инструкцию по-английски или по-русски
       --version, --help    версия; эта подсказка
+
+Полная инструкция есть и в работающем сервере, интернет не нужен: вкладка «Инструкции» на его странице.
+ИИ-помощнику дайте адрес http://адрес-сервера:8090/llms.txt (an AI assistant should start there).
 ";
 
 /// Путь из ключа может быть и от текущей папки, в файле настроек он всегда полный.
@@ -235,6 +255,10 @@ fn main() -> ExitCode {
 pub enum Exit {
     Stop,
     Restart,
+    /// Остановиться и поставить новую версию.
+    Update,
+    /// Проба (`--trial`) удалась.
+    Tried,
     /// Ещё не конец: проверить, открыт ли обычный порт как надо.
     Ports,
 }
@@ -256,6 +280,10 @@ fn run() -> Result<(), String> {
     if a.tray.is_none() && std::env::args_os().len() == 1 && ts_sys::tray::clicked() {
         (a.tray, a.ui) = (Some(true), true);
     }
+    if a.trial {
+        (a.tray, a.ui) = (Some(false), false);
+        update::trying();
+    }
     let dir = Path::new(&a.path);
     if a.reset {
         ts_conf::reset_files(dir, SAMPLE).map_err(|e| format!("настройки не сброшены: {e}"))?;
@@ -265,6 +293,9 @@ fn run() -> Result<(), String> {
         );
         return Ok(());
     }
+    if !a.trial {
+        swap::unfinished(dir);
+    }
     let (tx, exit) = channel();
     if let Some(n) = ts_sys::raise_file_limit().filter(|n| *n < FILES_FEW) {
         ts_sys::log!(
@@ -272,7 +303,7 @@ fn run() -> Result<(), String> {
         );
     }
     let signal = ts_sys::stop_signal().map_err(|e| format!("сигналы: {e}"))?;
-    let icon = match a.tray {
+    let mut icon = match a.tray {
         Some(true) => match tray::show(dir, a.flags.is_empty() && !a.stay, &tx) {
             Ok(None) => return Ok(()), // уже запущен, страницу откроет он
             Ok(i) => i,
@@ -283,8 +314,7 @@ fn run() -> Result<(), String> {
         },
         _ => None,
     };
-    let icon = icon.as_ref();
-    let shared = icon.map(|i| i.shared.clone());
+    let shared = icon.as_ref().map(|i| i.shared.clone());
     let from_system = tx.clone();
     let stay = a.stay;
     std::thread::spawn(move || {
@@ -303,8 +333,27 @@ fn run() -> Result<(), String> {
     });
     let (mut restarted, mut first) = (false, true);
     loop {
-        match serve(&a, &tx, &exit, first, icon) {
-            Ok(Exit::Stop) if icon.is_some_and(|i| i.wait(&exit)) => restarted = false,
+        let mut end = serve(&a, &tx, &exit, first, icon.as_ref());
+        // Перезапуск попросили в тот же миг, что и обновление: оно включает и его.
+        if end == Ok(Exit::Restart) && update::is_ready() {
+            end = Ok(Exit::Update);
+        }
+        if end == Ok(Exit::Stop) {
+            update::cancel();
+        }
+        match end {
+            Ok(Exit::Tried) => {
+                ts_sys::log::flush(Duration::from_secs(2));
+                std::process::exit(swap::PASSED.into());
+            }
+            Ok(Exit::Update) => {
+                let tray = icon.is_some();
+                if swap::run(dir, &a.flags, &exit, tray, || drop(icon.take())) {
+                    return Ok(());
+                }
+                restarted = false;
+            }
+            Ok(Exit::Stop) if icon.as_ref().is_some_and(|i| i.wait(&exit)) => restarted = false,
             Ok(Exit::Stop) => return Ok(()),
             Ok(_) => restarted = true,
             Err(e) if restarted && ts_conf::restore_good(dir).unwrap_or(false) => {
@@ -399,10 +448,6 @@ fn page_url(v: &ts_conf::Values, ips: &[IpAddr], port: u16, closed: bool) -> Str
 const NO_ADDRESS: &str = "ОШИБКА: адреса из [network] listen сейчас нет у этого компьютера (не поднят VPN?). \
      Чтобы не качать мимо него, качалка выключена; когда адрес появится, сервер перезапустится сам";
 
-/// Адрес есть, но какой — не понять.
-const LOST_ADDRESS: &str = "ОШИБКА: в torrserver.conf ошибка в строке listen раздела [network]. \
-     Чтобы не качать мимо этого адреса, качалка выключена; исправьте строку и перезапустите сервер";
-
 /// Адрес, без которого качать нельзя.
 fn bound(set: &ts_contract::Settings) -> Option<IpAddr> {
     set.listen.map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
@@ -447,6 +492,13 @@ fn launch(set: &ts_contract::Settings, dir: &Path) -> ts_contract::Result<Arc<dy
 fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: Option<&tray::Icon>) -> Result<Exit, String> {
     let dir = Path::new(&a.path);
     let (conf, notes) = ts_conf::Config::open(dir, &a.flags)?;
+    if a.trial
+        && let Some(why) = swap::refusal(&conf)
+    {
+        // Мимо журнала: прежняя версия ждёт причину последней строкой и покажет её целиком.
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{why}\n").as_bytes());
+        std::process::exit(swap::REFUSED.into());
+    }
     let v = conf.now();
     let spare = icon.map(|_| dir.join("torrserver.log"));
     open_log(&v, spare.as_deref());
@@ -471,7 +523,7 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
         && v.module_set("https").get("only").is_some_and(|o| !o.trim().is_empty() && ts_conf::yes_no(o.trim()) != Ok(false));
     // Порты раньше качалки: занятый порт — самая частая причина не запуститься.
     // После перезапуска система отпускает прежний порт не сразу.
-    let until = Instant::now() + if first { Duration::ZERO } else { PORT_WAIT };
+    let until = Instant::now() + if first && std::env::var_os(swap::AFTER).is_none() { Duration::ZERO } else { PORT_WAIT };
     let ports = loop {
         if closed {
             break vec![];
@@ -490,16 +542,11 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
     ts_names::configure(&set.dns);
     // Адрес, которого ждём, чтобы включить качалку.
     let mut waits = None;
-    let started = if v.lost_listen() { Err(ts_contract::Error::Unsupported(LOST_ADDRESS)) } else { launch(&set, dir) };
-    let engine = match started {
+    let engine = match launch(&set, dir) {
         Ok(e) => Some(e),
         Err(ts_contract::Error::Unsupported(NO_ADDRESS)) => {
             log!("{NO_ADDRESS}");
             waits = bound(&set);
-            None
-        }
-        Err(ts_contract::Error::Unsupported(LOST_ADDRESS)) => {
-            log!("{LOST_ADDRESS}");
             None
         }
         Err(ts_contract::Error::Unsupported(why)) => {
@@ -508,6 +555,9 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
         }
         Err(e) => return Err(format!("качалка не запустилась: {e}")),
     };
+    if let Some(n) = settings::over_disk(&set) {
+        log!("{n}");
+    }
     let app = app::App::new(engine.clone(), conf, guard, dir, port, tx.clone());
     if waits.is_some() {
         let _ = app.no_engine.set(NO_ADDRESS);
@@ -524,6 +574,9 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
         ts_conf::forget_good(dir);
         app.conf.keep_last();
         let url = page_url(&v, &ips, port, closed);
+        if first {
+            log!("Инструкция ко всем настройкам: {url}manual.ru.md или вкладка «Инструкции» на странице; для ИИ-помощника: {url}llms.txt");
+        }
         if let Some(i) = icon {
             i.works(url.clone());
         }
@@ -534,8 +587,14 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
             log!("Браузер не открылся ({e}), адрес страницы: {url}");
         }
         let mut told = None;
+        let trial = Instant::now() + swap::TRIAL_TIME;
         end = loop {
-            match exit.recv_timeout(CONF_EVERY) {
+            // Проба кончается по часам: просьбы открыть или закрыть порт её не продлевают и не обрывают.
+            let left = trial.saturating_duration_since(Instant::now());
+            if a.trial && left.is_zero() {
+                break Ok(Exit::Tried);
+            }
+            match exit.recv_timeout(if a.trial { left } else { CONF_EVERY }) {
                 Ok(Exit::Ports) => {
                     plain_port(&app, &ips, port, &mut servers, &mut told);
                     if let Some(i) = icon {
@@ -543,6 +602,7 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
                     }
                 }
                 Ok(e) => break Ok(e),
+                Err(RecvTimeoutError::Timeout) if a.trial => {}
                 Err(RecvTimeoutError::Timeout) => {
                     app.poll_conf();
                     // И по часам: порт мог не открыться, а HTTPS — закончиться позже, чем сменились настройки.
@@ -578,6 +638,9 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
         e.stop();
     }
     done.store(true, Relaxed);
+    if update::is_ready() {
+        swap::remember(app.conf.working());
+    }
     // Вторая такая же просьба, пока останавливались, — та же самая.
     if exit.try_iter().any(|e| e == Exit::Stop) { Ok(Exit::Stop) } else { end }
 }

@@ -206,7 +206,7 @@ mod tests {
         let codes: Vec<&str> =
             codes.split('"').filter(|w| ["port_", "router_", "dht_", "trackers_", "disk_"].iter().any(|p| w.starts_with(p))).collect();
         assert!(codes.len() >= 24, "{codes:?}");
-        for text in [include_str!("../../modules/page/ru.json"), include_str!("../../modules/page/en.json")] {
+        for text in [ts_lang::page("ru"), ts_lang::page("en")] {
             let v: Value = serde_json::from_str(text).unwrap();
             for c in &codes {
                 assert!(v["chk"][c].as_str().is_some_and(|s| !s.is_empty()), "{c}");

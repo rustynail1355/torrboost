@@ -27,8 +27,8 @@ pub fn hide_console() {}
 
 pub fn alert(_: &str, _: &str) {}
 
-pub fn russian() -> bool {
-    false
+pub fn language() -> String {
+    String::new()
 }
 
 pub fn autostart(_: &str, _: &str) -> bool {

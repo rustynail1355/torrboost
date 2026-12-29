@@ -35,6 +35,8 @@ pub fn cpu() -> Option<(u64, u64)> {
     (v.len() >= 5).then(|| (v[1] + v[3] + v[4], v.iter().sum()))
 }
 
+pub fn sparse(_: &File) {}
+
 pub fn read_at(f: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     f.read_at(buf, at)
 }
@@ -203,12 +205,22 @@ pub fn uptime() -> Option<std::time::Duration> {
 }
 
 pub fn free(dir: &Path) -> Option<u64> {
+    space(dir).map(|s| s.0)
+}
+
+pub fn disk_size(dir: &Path) -> Option<u64> {
+    space(dir).map(|s| s.1)
+}
+
+/// Сколько ещё можно записать и сколько всего.
+fn space(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     // Ширина этих чисел в разных системах своя.
     #[allow(clippy::unnecessary_cast)]
-    (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+    (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0)
+        .then(|| (s.f_bavail as u64 * s.f_frsize as u64, s.f_blocks as u64 * s.f_frsize as u64))
 }
 
 pub fn memory() -> Option<u64> {
@@ -263,6 +275,36 @@ pub fn limit_memory(c: &mut std::process::Command, bytes: u64) {
     let set = move || if unsafe { libc::setrlimit(libc::RLIMIT_DATA, &l) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
     // Между fork и запуском программы можно только то, что не берёт замков: один вызов системы.
     unsafe { std::os::unix::process::CommandExt::pre_exec(c, set) };
+}
+
+/// `None` — решает проба записи.
+pub fn seat(exe: &Path) -> Option<crate::Seat> {
+    if cfg!(target_os = "android") && exe.extension().is_some_and(|e| e == "so") {
+        return Some(crate::Seat::App);
+    }
+    // Переменную задаёт наш образ; два файла — Docker и Podman.
+    if std::env::var_os("TS_CONF_PATH").is_some() || ["/.dockerenv", "/run/.containerenv"].iter().any(|f| Path::new(f).exists()) {
+        return Some(crate::Seat::Container);
+    }
+    exe.starts_with("/opt/torrserver-boost").then_some(crate::Seat::Script)
+}
+
+pub fn replace_program(exe: &Path, new: &Path, prev: &Path) -> io::Result<()> {
+    std::fs::metadata(new)?;
+    match std::fs::remove_file(prev) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    // Вторых имён у файла на FAT и exFAT не бывает.
+    std::fs::hard_link(exe, prev).or_else(|_| std::fs::copy(exe, prev).map(drop))?;
+    std::fs::rename(new, exe)
+}
+
+pub fn hand_over(mut c: std::process::Command, _: bool) -> io::Error {
+    let e = std::os::unix::process::CommandExt::exec(&mut c);
+    // Перед заменой std вернула закрытому соединению право убить процесс, а мы работаем дальше.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    e
 }
 
 #[cfg(test)]

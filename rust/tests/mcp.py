@@ -22,12 +22,16 @@ def ok(name, good, why=""):
     bad += not good; print("да " if good else "НЕТ", name, "" if good else str(why)[:1500], flush=True)
 
 
+# Наша добавка к описанию сервера: где лежит инструкция. Есть ли она, проверяет protocol, для сверки убираем.
+GUIDE = re.compile(r"(\\+n|\n)To install, configure or troubleshoot[^\"]*?no password\)\.")
+
+
 def norm(s, r):
     st, h, d = r
     h = {k: v for k, v in h.items() if k not in ("date", "content-length", "transfer-encoding", "connection")}
-    d = d.decode("utf8", "replace")
+    d = GUIDE.sub("", d.decode("utf8", "replace"))
     for a, b in ((str(s.port), "PORT"), (r'loaded_size(\\?)":\d+', r'loaded_size\1":N'), (r"Torrent (added|working|getting info)", "Torrent X"),
-                 (r'(version\\?":\\?")(MatriX\.152|3\.0\.0)', r"\1V")): d = re.sub(a, b, d)
+                 (r'(version\\?":\\?")(MatriX\.152|\d+\.\d+\.\d+)', r"\1V")): d = re.sub(a, b, d)
     return [st, h, d]
 
 
@@ -187,6 +191,12 @@ def run(part, binary, port):
     return {k: norm(s, r) for k, r in out.items()}, open(root + "/out.log", encoding="utf8", errors="replace").read()
 
 
+def guide(our):
+    s = srv(our, "[modules]\nmcp = yes\n")
+    try: return b"/llms.txt" in Agent(s).rpc("initialize", {"protocolVersion": OLD, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})[2] and s.req("GET", "/llms.txt")[2][:2] == b"# "
+    finally: s.stop()
+
+
 def main():
     for port, h in ((C.TRACK_PORT, C.Track), (18210, Jackett)):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), h); srv.daemon_threads = True; threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -200,6 +210,7 @@ def main():
     for p in [x for x in parts if x in PARTS]:
         port = 18096; got = [None, None]
         for n, b in enumerate((stock, our)): got[n] = run(p, b, port)[0]
+        if p == "protocol": ok("описание ведёт к инструкции", guide(our))
         if p == "protocol": ok("TorrServer отвечает по делу", all(got[0][k][0] == 200 for k in ("ping", "tools", "новый tools")))
         for k, w in got[0].items():
             a, b = shape(w), shape(got[1].get(k, [0, {}, "нет"]))

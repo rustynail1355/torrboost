@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use windows_sys::Win32::System::Console::{
     FreeConsole, GetConsoleMode, GetConsoleProcessList, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
 };
@@ -331,8 +331,11 @@ pub fn alert(title: &str, text: &str) {
     }
 }
 
-pub fn russian() -> bool {
-    unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x19 }
+pub fn language() -> String {
+    let mut b = [0u16; 85];
+    let n = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage().into(), b.as_mut_ptr(), b.len() as i32, 0) };
+    // Вместе с нулём в конце.
+    String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize])
 }
 
 /// Строка из реестра этого пользователя.

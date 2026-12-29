@@ -9,6 +9,8 @@ use std::net::{IpAddr, SocketAddr as Addr};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use ts_contract::Origin;
 use ts_sys::net::Udp;
 
 /// Больше трекеров у раздачи не спрашиваем.
@@ -217,6 +219,8 @@ pub struct Search {
     me: Arc<Me>,
     /// Найденное: забирает раздача.
     pub found: Vec<Addr>,
+    /// Кто назвал каждый адрес из `found`, по порядку.
+    pub named: Vec<Origin>,
     helpers: Helpers,
     tx: Sender<News>,
     rx: Receiver<News>,
@@ -245,6 +249,7 @@ impl Search {
         Search {
             me: Arc::new(me),
             found: vec![],
+            named: vec![],
             helpers,
             tx,
             rx,
@@ -296,6 +301,21 @@ impl Search {
             let done = matches!(t.stage, Stage::Rest) && t.at > 0;
             (&t.url[..], if t.fails > 0 { Some(t.refused) } else { (t.told || done).then_some(true) })
         })
+    }
+
+    /// То же для страницы. Два адреса одного трекера, IPv4 и IPv6, — одна строка: ответил хоть один — отвечает.
+    pub fn show(&self, now: u64) -> Vec<ts_contract::Tracker> {
+        let mut out: Vec<ts_contract::Tracker> = vec![];
+        for (t, (url, ok)) in self.trackers.iter().zip(self.health()) {
+            let next = matches!(t.stage, Stage::Rest).then(|| Duration::from_micros(t.at.saturating_sub(now)));
+            let new = ts_contract::Tracker { host: host(url), ok, next };
+            match out.iter_mut().find(|o| o.host == new.host) {
+                Some(o) if o.ok != Some(true) && new.ok == Some(true) || o.ok == Some(false) && new.ok.is_none() => *o = new,
+                Some(_) => {}
+                None => out.push(new),
+            }
+        }
+        out
     }
 
     /// Поиск в DHT идёт прямо сейчас.
@@ -388,6 +408,7 @@ impl Search {
                             self.say(i, format_args!("адресов {}, снова через {at} с, если пиров мало — через {early} с", r.peers.len()));
                             let from = self.found.len();
                             self.found.extend(r.peers);
+                            self.named.resize(self.found.len(), Origin::Tracker);
                             self.doors(from, mail);
                         }
                         Err(e) => self.say(i, format_args!("{e}; повтор через {early} с, если пиров хватает — через {at} с")),
@@ -456,7 +477,9 @@ impl Search {
     /// Пакет, который не похож на uTP. `true` — он наш.
     pub fn input(&mut self, from: Addr, p: &[u8], mail: &mut Mail, now: u64) -> bool {
         if p.first() == Some(&b'd') {
-            return self.walks.iter_mut().any(|w| w.input(from, p, &self.me, &mut self.found));
+            let ours = self.walks.iter_mut().any(|w| w.input(from, p, &self.me, &mut self.found));
+            self.named.resize(self.found.len(), Origin::Dht);
+            return ours;
         }
         // Ответ трекера: что это за ответ и номер нашего запроса.
         let (Some(&[0, 0, 0, action]), Some(no)) = (p.first_chunk::<4>(), p.get(4..8)) else { return false };
@@ -472,6 +495,7 @@ impl Search {
                 t.rest(Some(u32::from_be_bytes([p[8], p[9], p[10], p[11]]) as u64), now);
                 let start = self.found.len();
                 self.found.extend(packed(&p[20..], from.is_ipv6()));
+                self.named.resize(self.found.len(), Origin::Tracker);
                 self.say(i, format_args!("адресов {}", self.found.len() - start));
                 self.doors(start, mail);
             }

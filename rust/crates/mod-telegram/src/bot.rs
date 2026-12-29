@@ -2,7 +2,7 @@
 
 use crate::api::{Api, Error, Keys, Message, Press, Update, User};
 use crate::config::{Config, Right};
-use crate::text::{Lang, cut, escape, fill, tr};
+use crate::text::{Lang, RU, cut, escape, fill, tr};
 use crate::{change, ffp, search, settings, show, upload, watch};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -89,7 +89,7 @@ pub fn menu() -> Vec<Value> {
         ("export", "Export torrents"),
         ("import", "Import torrents"),
         ("categories", "List categories"),
-        ("lang", "Set language RU|EN"),
+        ("lang", "Set language"),
     ];
     all.iter().map(|(c, d)| json!({ "command": c, "description": d })).collect()
 }
@@ -210,12 +210,12 @@ impl Bot {
     }
 
     fn lang(&self, id: i64) -> Lang {
-        if lock(&self.langs).get(&id.to_string()).is_some_and(|l| l == "en") { Lang::En } else { Lang::Ru }
+        lock(&self.langs).get(&id.to_string()).and_then(|l| Lang::find(l)).unwrap_or(RU)
     }
 
     fn set_lang(&self, id: i64, lang: Lang) {
         let mut all = lock(&self.langs);
-        all.insert(id.to_string(), if lang == Lang::En { "en" } else { "ru" }.into());
+        all.insert(id.to_string(), lang.0.into());
         if !self.read_only
             && let Err(e) = ts_sys::save(&self.langs_file, &serde_json::to_vec(&*all).unwrap_or_default())
         {
@@ -365,6 +365,11 @@ impl Talk<'_> {
         tr(self.lang, key)
     }
 
+    /// Причина отказа: без ключа бота и на языке собеседника.
+    pub fn why(&self, e: &str) -> String {
+        ts_lang::error(self.lang.0, &self.bot.api.plain(e))
+    }
+
     fn message(&self, text: &str, keys: Keys) -> Value {
         let mut p = json!({ "chat_id": self.chat, "text": text, "parse_mode": "HTML" });
         if self.topic != 0 {
@@ -457,7 +462,7 @@ impl Talk<'_> {
     }
 
     pub fn fail(&self, why: &str) -> Done {
-        self.send(&fill(self.tr("settings_error"), &[&escape(&self.bot.api.plain(why))]))
+        self.send(&fill(self.tr("settings_error"), &[&escape(&self.why(why))]))
     }
 
     pub fn lost(&self, hash: Hash) -> Done {
@@ -602,16 +607,17 @@ fn said(t: &Talk, m: &Message) -> Done {
 }
 
 fn lang(t: &Talk, args: &[&str]) -> Done {
-    let to = args.first().map(|a| a.to_uppercase());
-    let (now, key) = match to.as_deref() {
-        None if t.lang == Lang::En => return t.send(&format!("{}\n/lang RU — {}", t.tr("lang_current_en"), t.tr("lang_switch_ru"))),
-        None => return t.send(&format!("{}\n/lang EN — {}", t.tr("lang_current_ru"), t.tr("lang_switch_en"))),
-        Some("EN") => (Lang::En, "lang_set_en"),
-        Some("RU" | "РУ") => (Lang::Ru, "lang_set"),
-        Some(_) => return t.send(t.tr("lang_usage")),
+    let list = |all: bool| {
+        let l = ts_lang::NAMES.iter().filter(|(c, _)| all || *c != t.lang.0);
+        l.map(|(c, name)| format!("\n/lang {} — {name}", c.to_uppercase())).collect::<String>()
     };
+    let name = |l: Lang| ts_lang::NAMES.iter().find(|(c, _)| *c == l.0).map_or(l.0, |(_, n)| *n);
+    let Some(to) = args.first() else {
+        return t.send(&(fill(t.tr("lang_current"), &[name(t.lang)]) + &list(false)));
+    };
+    let Some(now) = Lang::find(to) else { return t.send(&fill(t.tr("lang_usage"), &[list(true)])) };
     t.bot.set_lang(t.user.id, now);
-    t.send(tr(now, key))
+    t.send(&fill(tr(now, "lang_set"), &[name(now)]))
 }
 
 /// Кнопки называются так же, как у TorrServer: те, что остались в чате от него, тоже работают.

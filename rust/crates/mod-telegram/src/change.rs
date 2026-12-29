@@ -95,7 +95,7 @@ pub fn add(t: &Talk, link: &str) -> Done {
     let before = all(t);
     let hash = match put(t, link) {
         Ok(h) => h,
-        Err(e) => return t.edit(id, &fill(t.tr("add_error"), &[&escape(&t.bot.api.plain(&e))]), vec![]),
+        Err(e) => return t.edit(id, &fill(t.tr("add_error"), &[&escape(&t.why(&e))]), vec![]),
     };
     if t.open(hash, Instant::now() + WAIT).is_none() {
         forget(t, hash, &before);
@@ -155,7 +155,7 @@ fn import(t: &Talk, links: &[String]) -> Done {
             match r {
                 Ok(()) => good += 1,
                 Err(e) => {
-                    let why = fill(t.tr("add_error"), &[&escape(&t.bot.api.plain(&e))]);
+                    let why = fill(t.tr("add_error"), &[&escape(&t.why(&e))]);
                     t.send(&format!("{why}\n<code>{}</code>", escape(&cut(link, LABEL))))?;
                 }
             }
@@ -180,7 +180,7 @@ pub fn file(t: &Talk, d: &Document) -> Done {
     let stored = t.bot.api.file(&d.file_id, FILE).map_err(|e| e.text).and_then(|b| t.bot.store(b));
     match stored {
         Ok(hash) => added(t, id, hash),
-        Err(e) => t.edit(id, &fill(t.tr("add_error"), &[&escape(&t.bot.api.plain(&e))]), vec![]),
+        Err(e) => t.edit(id, &fill(t.tr("add_error"), &[&escape(&t.why(&e))]), vec![]),
     }
 }
 

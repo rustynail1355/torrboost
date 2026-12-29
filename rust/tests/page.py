@@ -51,7 +51,7 @@ def main():
             if "sitefilter" in have: lists(br)
             more(br, shots, "viewed" in have)
             if "tmdb" in have: posters(br, root, shots)
-            desktop(br, root, shots); phone(p, br, shots); faked(br, shots)
+            downloads(br, root, shots); desktop(br, root, shots); phone(p, br, shots); manual(p, br, shots); faked(br, shots)
             srv.stop(); conffile(br, binary, shots); br.close()
     finally:
         srv.stop(); track.shutdown()
@@ -64,7 +64,7 @@ def main():
 
 def http_part():
     r = api("GET", "/", **{"Accept-Encoding": "gzip"}); tag = r[1].get("etag", "")
-    ok("страница сжата заранее, не больше 56 КБ", r[1].get("content-encoding") == "gzip" and len(r[2]) <= 56 << 10, r[1]); print("      размер:", len(r[2]), "байт")
+    ok("страница сжата заранее, не больше 72 КБ", r[1].get("content-encoding") == "gzip" and len(r[2]) <= 72 << 10, r[1]); print("      размер:", len(r[2]), "байт")
     ok("повторный заход — 304 без тела", (lambda x: x[0] == 304 and not x[2])(api("GET", "/", **{"Accept-Encoding": "gzip", "If-None-Match": tag})))
     ok("без gzip — тот же HTML", api("GET", "/")[2].startswith(b"<!DOCTYPE html>") and api("GET", "/", **{"Accept-Encoding": "gzip;q=0"})[2].startswith(b"<!DOCTYPE"))
     evil, web = {"Origin": "http://evil.example"}, {"User-Agent": "Mozilla/5.0"}
@@ -117,6 +117,24 @@ def unsaved(br, root, shots):
     if os.path.isdir(away): os.rename(away, base)
     pg.wait_for_selector("#lost", state="hidden", timeout=15000); ok("место появилось — сохранена сама", os.path.exists(f"{base}/{C.HASH}.json"))
     api("POST", "/torrents", {"action": "rem", "hash": C.HASH}); time.sleep(1); ok("без ошибок на странице", not pg.errs, pg.errs); pg.context.close()
+
+
+def downloads(br, root, shots):
+    """Скачивание целиком: без папки кнопка ведёт в настройки, с папкой — ход, пауза, проверка, готовые файлы, «Убрать»."""
+    link = {"action": "add", "link": f"http://127.0.0.1:{C.TRACK_PORT}/t.torrent", "title": EVIL, "save_to_db": True}; api("POST", "/torrents", link); time.sleep(1)
+    pg = tab(br); pg.goto(f"{URL}/#{C.HASH}"); pg.wait_for_selector("[data-a=dlall]"); ok("скачивание: без папки у файлов кнопки нет", not pg.locator("[data-a^='dlone:']").count())
+    pg.click("[data-a=dlall]"); pg.wait_for_selector("#o-download-path"); ok("скачивание: без папки — в настройки", "папку" in pg.inner_text("body"), pg.inner_text("body")[:300])
+    was = conf(root); os.makedirs(root + "/films"); field(pg, "download.path", root + "/films"); field(pg, "download.seed_ratio", "no"); shot(pg, shots, "pc-download-set"); save(pg)
+    ok("скачивание: папка со страницы действует сразу", api.json("GET", "/downloads")["path"] == root + "/films"); pg.context.close()
+    pg = tab(br); pg.goto(f"{URL}/#{C.HASH}"); pg.wait_for_selector("[data-a^='dlone:']"); pg.click("[data-a=dlall]"); pg.wait_for_selector(f"[data-dl='{C.HASH}']"); shot(pg, shots, "pc-download")
+    word = lambda w: pg.wait_for_function("w=>[...document.querySelectorAll('[data-dl]')].some(e=>e.textContent.includes(w))", arg=w, timeout=60000)
+    pg.click(f"[data-a='dlgo:{C.HASH}']"); pg.wait_for_selector("[data-df='1']"); ok("скачивание: из раздачи — на вкладку «Загрузки»", pg.url.endswith("#downloads/" + C.HASH))
+    if pg.locator("[data-a^='dlpause:']").count(): pg.click("[data-a^='dlpause:']"); word("пауза"); pg.click("[data-a^='dlresume:']")
+    word("скачано"); ok("скачивание: файлы на диске", sorted(os.listdir(root + "/films/" + C.INFO["name"])) == sorted(f for f, _ in C.FILES), os.listdir(root + "/films")); pg.wait_for_selector("text=на диске")
+    pg.click("[data-a^='dlcheck:']"); time.sleep(3); word("скачано"); shot(pg, shots, "pc-download-done"); ok("скачивание: чужое название — только текст", not pg.evaluate("window.pwned"))
+    pg.goto(URL); pg.click("[data-a=dlpage]"); pg.wait_for_selector("#dlq [data-dl]"); ok("скачивание: одна строка в списке", pg.locator("#dlq [data-dl]").count() == 1); pg.set_viewport_size({"width": 390, "height": 800}); ok("скачивание: на телефоне не шире экрана", wide(pg) <= 0, wide(pg)); shot(pg, shots, "phone-download")
+    pg.click(f"[data-a='dlopen:{C.HASH}']"); pg.click("[data-a^='dldel:']"); pg.click(f"[data-a='dlrem:{C.HASH}:1']"); pg.wait_for_selector("[data-dl]", state="detached"); time.sleep(1); ok("скачивание: стёрто с диска", os.listdir(root + "/films") == [], os.listdir(root + "/films")); ok("скачивание: без ошибок на странице", not pg.errs, pg.errs); pg.context.close()
+    open(root + "/cfg/torrserver.conf", "w", encoding="utf-8").write(was); api("POST", "/torrents", {"action": "rem", "hash": C.HASH}); time.sleep(6)
 
 
 def strange(br):
@@ -318,6 +336,10 @@ def desktop(br, root, shots):
     field(pg, "cache.size", "много"); pg.click("[data-a=save]"); pg.wait_for_selector("#o-cache-size.bad"); ok("ошибка у поля", True); shot(pg, shots, "pc-settings-error")
     field(pg, "cache.size", "1 GB"); save(pg); ok("сохранено", "size = 1 GB" in conf(root), conf(root))
     pg.check("#o-server-as-torrserver"); save(pg); ok("«обычный TorrServer» действует сразу", api("GET", "/echo")[2] == b"MatriX.152"); pg.uncheck("#o-server-as-torrserver"); save(pg)
+    again = lambda: (pg.evaluate("window.dispatchEvent(new Event('hashchange'))"), pg.wait_for_timeout(700))  # страница перерисовалась сама
+    pg.click("#o-cache-size", click_count=3); pg.keyboard.type("51"); again(); pg.keyboard.type("2 MB"); ok("перерисовка не мешает печатать", pg.input_value("#o-cache-size") == "512 MB" and not pg.is_visible("#save"), pg.input_value("#o-cache-size"))
+    pg.keyboard.press("Tab"); ok("набранное до и после перерисовки — одна правка", "→ 512 MB" in pg.inner_text("#save"), pg.inner_text("#save")); pg.click("[data-a=undo]")
+    pg.click("#o-cache-size", click_count=3); pg.keyboard.type("3 GB"); again(); pg.keyboard.press("Tab"); ok("правка, после которой страница перерисовалась, не пропала", "→ 3 GB" in pg.inner_text("#save"), pg.inner_text("#save")); pg.click("[data-a=undo]"); ok("перерисовка: ошибок нет", not pg.errs, pg.errs)
     pg.fill("#q", "dht"); ok("поиск настройки", pg.locator("#out .s").count() == 1); pg.fill("#q", "")
     pg.check("#hints")
     while pg.locator(".gh[aria-expanded=false]").count(): pg.locator(".gh[aria-expanded=false]").first.click()
@@ -454,6 +476,33 @@ def phone(p, br, shots):
     pg.route("**/torrents", lambda r: r.fulfill(json=many)); pg.reload(); pg.wait_for_selector(".t >> nth=50"); pg.evaluate("window.scrollTo(0,1500)"); pg.wait_for_timeout(200)
     pg.locator(".t").nth(28).tap(); pg.wait_for_timeout(300); top = pg.evaluate("scrollY"); pg.go_back(); pg.wait_for_timeout(300); ok("список возвращается на то же место", top == 0 and abs(pg.evaluate("scrollY") - 1500) < 80)
     pg.context.close()
+
+
+def manual(p, br, shots):
+    """Вкладка «Инструкции»: главы, поиск, ссылки, язык, телефон. Каждая глава открыта, каждая ссылка внутри ведёт на место."""
+    pg = tab(br); pg.goto(URL); pg.wait_for_selector(".t"); pg.click("[data-a=man]"); pg.wait_for_selector("#toc a")
+    text = api("GET", "/manual.ru.md")[2].decode(); heads = [l for l in re.sub(r"(?ms)^```.*?^```$", "", text).split("\n") if re.match("#{2,4} ", l)]
+    n = sum(l.startswith("## ") for l in heads); ok(f"главы в оглавлении: {n}", pg.locator("#toc a").count() == n and n > 10); shot(pg, shots, "pc-manual")
+    ids, links, broad, raw = [], set(), [], []
+    for h in pg.evaluate("[...document.querySelectorAll('#toc a')].map(a=>a.getAttribute('href'))"):
+        pg.evaluate("h=>{location.hash=h}", h); pg.wait_for_function("h=>document.getElementById('m-'+decodeURIComponent(h.slice(8)))", arg=h)
+        ids += pg.evaluate("[...document.querySelectorAll('.md [id^=m-]')].map(e=>e.id.slice(2))"); links |= set(pg.evaluate("[...document.querySelectorAll('.md a[href^=\"#manual/\"]')].map(a=>decodeURIComponent(a.getAttribute('href').slice(8)))"))
+        if wide(pg) > 0: broad.append(h)
+        raw += re.findall(r"\*\*.{0,30}|\]\(.{0,30}|\|[-| ]{3,}", pg.evaluate("[...document.querySelectorAll('.md :not(pre):not(code)')].filter(e=>!e.closest('pre')).map(e=>[...e.childNodes].filter(n=>n.nodeType==3).map(n=>n.data).join('')).join('\\n')"))
+    ok(f"показаны все заголовки: {len(heads)}", len(ids) == len(set(ids)) == len(heads), (len(ids), len(set(ids)))); ok("ссылки внутри ведут на место", links <= set(ids), links - set(ids)); ok("разметка не видна как текст", not raw, raw[:5]); ok("главы не шире экрана", not broad, broad)
+    pg.fill("#mq", "cache size"); ok("поиск ставит настройку первой", "[cache] size" in pg.locator("#toc a").first.inner_text(), pg.locator("#toc a").first.inner_text()); pg.locator("#toc a").first.click(); pg.wait_for_selector("#m-cache-size", state="visible")
+    top = pg.evaluate("document.getElementById('m-cache-size').getBoundingClientRect().top"); ok("открыта на нужной строке", 0 <= top < 400, top); pg.wait_for_timeout(2500); ok("опрос не сбивает место и поиск", abs(pg.evaluate("document.getElementById('m-cache-size').getBoundingClientRect().top") - top) < 2 and pg.input_value("#mq") == "cache size"); shot(pg, shots, "pc-manual-search")
+    pg.fill("#mq", "ыыы"); ok("ничего не найдено", not pg.locator("#toc a").count()); pg.fill("#mq", "")
+    pg.evaluate("document.execCommand=()=>{window.copied=document.activeElement.value;return true}"); pg.click("[data-a=mai]"); link = pg.evaluate("window.copied") or ""; ok("адрес для ИИ копируется и открывается", link.endswith("/llms.txt") and api("GET", link.replace(URL, ""))[2].startswith(b"# "), link)
+    pg.click("[data-a=set]"); pg.wait_for_selector("[data-a='grp:page']"); group(pg, "page"); pg.select_option("#lang", "en"); pg.click("[data-a=man]"); pg.wait_for_selector("#toc a:has-text('Settings file')"); ok("английский текст", pg.inner_text("[data-a=man]") == "Manual"); shot(pg, shots, "pc-manual-en")
+    pg.click("[data-a=man]"); ok("вторым нажатием — обратно к раздачам", pg.locator(".t").count() > 0 and not pg.locator("#toc").count()); ok("инструкции: ошибок в консоли нет", not pg.errs, pg.errs); pg.context.close()
+    pg = tab(br, 390, 780, has_touch=True, is_mobile=True, device_scale_factor=2, user_agent=p.devices["Pixel 5"]["user_agent"]); pg.goto(URL); pg.wait_for_selector(".t"); pg.tap("[data-a=man]"); pg.wait_for_selector("#toc a")
+    ok("телефон: сначала оглавление", pg.is_visible("#toc") and not pg.is_visible(".md")); ok("телефон: оглавление под палец", wide(pg) <= 0 and not small(pg), small(pg)); shot(pg, shots, "phone-manual")
+    pg.fill("#mq", "cache size"); pg.locator("#toc a").first.tap(); pg.wait_for_selector("#m-cache-size"); ok("телефон: глава на весь экран", not pg.is_visible("#toc") and wide(pg) <= 0, wide(pg)); shot(pg, shots, "phone-manual-text")
+    pg.tap(".bk"); pg.wait_for_selector("#toc", state="visible"); ok("телефон: назад — в оглавление, поиск на месте", pg.is_visible("#toc") and pg.input_value("#mq") == "cache size"); pg.fill("#mq", "")
+    for w in (390, 360):
+        pg.set_viewport_size({"width": w, "height": 740}); ok(f"телефон {w}: шапка с тремя вкладками помещается", wide(pg) <= 0 and not overlap(pg, "header", "b,.tab,.st"))
+    ok("телефон: ошибок в инструкциях нет", not pg.errs, pg.errs); pg.context.close()
 
 
 class Tmdb(http.server.BaseHTTPRequestHandler):

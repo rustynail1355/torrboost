@@ -19,7 +19,7 @@ pub fn refuse(app: &App, r: &mut Request) -> Option<Response> {
     };
     let open = match r.method.as_str() {
         "GET" | "HEAD" if r.path == "/stream" || under("/stream").is_some() => return stream(app, r),
-        "GET" | "HEAD" => r.path == "/echo" || known(under("/play")) || viewer(under("/gst")),
+        "GET" | "HEAD" => r.path == "/echo" || ts_modules::is_manual(&r.path) || known(under("/play")) || viewer(under("/gst")),
         _ => false,
     };
     // Плейлист и сам отвечает только о раздачах, которые есть.

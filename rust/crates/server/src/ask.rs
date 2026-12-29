@@ -226,6 +226,7 @@ mod tests {
             ("POST", "/password"),
             ("POST", "/conf"),
             ("POST", "/restart"),
+            ("POST", "/update"),
             ("POST", "/shutdown"),
             ("HEAD", "/echo"),
         ] {

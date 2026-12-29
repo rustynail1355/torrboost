@@ -12,15 +12,20 @@ mini = ["ts-modules/web"]
 
 [dependencies]
 ts-allow.workspace = true
+ts-client.workspace = true
 ts-sys.workspace = true
 ts-contract.workspace = true
 ts-names.workspace = true
 ts-conf.workspace = true
 ts-store.workspace = true
 ts-http.workspace = true
+ts-lang.workspace = true
 ts-engine.workspace = true
 ts-module.workspace = true
 ts-modules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ts-tree.workspace = true
 miniz_oxide = { version = "0.9", features = ["with-alloc"] }
+# Подпись и сумма нового выпуска: та же библиотека, что у качалки.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }

@@ -4,7 +4,11 @@
 use ts_module::{Def, Module};
 
 #[cfg(feature = "web")]
+mod manual;
+#[cfg(feature = "web")]
 mod web;
+#[cfg(feature = "web")]
+pub use manual::{is_manual, manual, manual_text};
 
 /// Есть ли в программе то, что ведёт сам сервер. Постоянные, чтобы лишний код убрал компилятор.
 pub const HAS_VIEWED: bool = cfg!(feature = "viewed");

@@ -1,6 +1,7 @@
 //! Качалка для сервера: реализация [`ts_contract::Engine`] поверх сетевого потока.
 
 use crate::disk::{Place, Shared, lock};
+use crate::keep::Keep;
 use crate::net::{Cmd, Net};
 use crate::pick::BLOCK;
 use crate::proxy::Proxy;
@@ -377,6 +378,29 @@ impl api::Engine for Engine {
         Ok(())
     }
 
+    fn keep(&self, hash: Hash, what: &api::Keep) -> Result<()> {
+        let (_, sh) = self.body(hash).ok_or(Error::NoFile)?;
+        let k = Keep::new(&sh, what)?;
+        if sh.keep().is_some_and(|old| !k.covers(&old)) {
+            return Err(Error::Unsupported("набор скачиваемых файлов устарел"));
+        }
+        self.send(Cmd::Keep(hash, Arc::new(k)))
+    }
+
+    fn load(&self, hash: Hash, how: api::Load) -> Result<()> {
+        self.find(hash).ok_or(Error::NoTorrent)?;
+        self.send(Cmd::Load(hash, how))
+    }
+
+    fn kept(&self, hash: Hash) -> Option<api::Kept> {
+        self.body(hash)?.1.keep().map(|k| k.show())
+    }
+
+    fn recheck(&self, hash: Hash) -> Result<()> {
+        self.find(hash).ok_or(Error::NoTorrent)?;
+        self.send(Cmd::Recheck(hash))
+    }
+
     fn speed_test(&self, hash: Hash, time: Duration, max: u64) -> Result<()> {
         let (t, sh) = self.body(hash).ok_or(Error::NoTorrent)?;
         if max == 0 {
@@ -393,6 +417,13 @@ impl api::Engine for Engine {
         self.find(hash)?;
         let (tx, rx) = channel();
         self.send(Cmd::Peers(hash, tx)).ok()?;
+        rx.recv_timeout(Duration::from_secs(2)).ok()
+    }
+
+    fn trackers(&self, hash: Hash) -> Option<Vec<api::Tracker>> {
+        self.find(hash)?;
+        let (tx, rx) = channel();
+        self.send(Cmd::Trackers(hash, tx)).ok()?;
         rx.recv_timeout(Duration::from_secs(2)).ok()
     }
 
@@ -497,18 +528,37 @@ struct Read {
     off: u64,
     len: u64,
     seated: bool,
-    /// Открытый кусок: номер, попытка, файл.
-    open: Option<(usize, u32, Arc<File>)>,
+    open: Option<Opened>,
+}
+
+/// Открытый файл с куском.
+struct Opened {
+    piece: usize,
+    attempt: u32,
+    file: Arc<File>,
+    /// Какая часть куска в нём лежит и с какого места файла: в кэше — весь кусок с начала.
+    from: u64,
+    till: u64,
+    at: u64,
 }
 
 impl Read {
     /// Файл куска той попытки, из которой обещаны данные; `None` — кусок успели вытеснить.
-    fn piece(&mut self, p: usize, attempt: u32) -> Result<Option<Arc<File>>> {
-        if let Some(o) = self.open.as_ref().filter(|o| (o.0, o.1) == (p, attempt)) {
-            return Ok(Some(o.2.clone()));
+    /// Дальше — место `off` куска в этом файле и сколько байт там подряд.
+    fn piece(&mut self, p: usize, attempt: u32, off: u64) -> Result<Option<(Arc<File>, u64, u64)>> {
+        let here = |o: &&Opened| (o.piece, o.attempt) == (p, attempt) && (o.from..o.till).contains(&off);
+        if let Some(o) = self.open.as_ref().filter(here) {
+            return Ok(Some((o.file.clone(), o.at + off - o.from, o.till - off)));
         }
-        let f = match self.sh.open(p) {
-            Ok(f) => Arc::new(f),
+        let size = self.sh.size(p);
+        let filed = self.sh.is_filed(p);
+        let open = if filed {
+            self.sh.file(p, off, (size - off) as usize).map(|(f, at, n)| (f, off, at, n as u64))
+        } else {
+            self.sh.open(p).map(|f| (f, 0, 0, size))
+        };
+        let (file, from, at, n) = match open {
+            Ok(o) => (Arc::new(o.0), o.1, o.2, o.3),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if self.sh.is_done(p) && self.sh.attempt(p) == attempt {
                     lock(&self.sh.lost).push(p);
@@ -521,8 +571,8 @@ impl Read {
             return Ok(None);
         }
         self.sh.used[p].store(unix(), Relaxed);
-        self.open = Some((p, attempt, f.clone()));
-        Ok(Some(f))
+        self.open = Some(Opened { piece: p, attempt, file: file.clone(), from, till: from + n, at });
+        Ok(Some((file, at + off - from, from + n - off)))
     }
 }
 
@@ -551,7 +601,7 @@ impl api::Reader for Read {
             }
             let attempt = sh.attempt(p);
             let n = sh.ready(off, max, self.place.safe);
-            if n > 0 && sh.dir.is_none() {
+            if n > 0 && sh.dir.is_none() && !sh.is_filed(p) {
                 let at = (off % sh.piece_len) as usize;
                 // Попытка та же — значит, и блок тот, что обещан.
                 if let Some((data, from)) = sh.block(p, at / BLOCK).filter(|_| sh.attempt(p) == attempt) {
@@ -563,11 +613,12 @@ impl api::Reader for Read {
                     return Ok(Some(api::Chunk::Memory { len, data, at }));
                 }
             } else if n > 0
-                && let Some(file) = self.piece(p, attempt)?
+                && let Some((file, at, have)) = self.piece(p, attempt, off % sh.piece_len)?
             {
+                let n = (n as u64).min(have) as usize;
                 self.place.wait.store(0, Release);
                 sh.given.fetch_add(n as u64, Relaxed);
-                return Ok(Some(api::Chunk::File { file, at: off % sh.piece_len, len: n }));
+                return Ok(Some(api::Chunk::File { file, at, len: n }));
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -585,6 +636,17 @@ impl Drop for Read {
     fn drop(&mut self) {
         lock(&self.sh.places).retain(|p| !Arc::ptr_eq(p, &self.place));
     }
+}
+
+/// Файлы раздачи по её описанию; номера — по порядку, с единицы.
+pub fn files(info: &[u8]) -> Option<Vec<api::FileInfo>> {
+    let file = |f: torrent::FileInfo| api::FileInfo { path: f.path, len: f.len };
+    Layout::new(info).map(|l| l.files.into_iter().map(file).collect())
+}
+
+/// Что скачано в файлы, пока раздача закрыта: по карте `map` и описанию раздачи — номера файлов и сколько байт каждого есть.
+pub fn on_disk(map: &std::path::Path, info: &[u8]) -> Option<Vec<(usize, u64)>> {
+    crate::keep::on_disk(map, &Layout::new(info)?)
 }
 
 /// Разбор присланного файла .torrent. Раздача, которую качалка не примет, — тоже ошибка.

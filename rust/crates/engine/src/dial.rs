@@ -6,6 +6,7 @@ use crate::rules::SEC;
 use crate::seats::Peers;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr as Addr};
+use ts_contract::Origin;
 
 /// Столько звонков сразу, когда свободных мест осталось не больше десятой части.
 pub const FEW_CALLS: usize = 25;
@@ -33,9 +34,16 @@ pub struct Cand {
     pub utp: bool, // по TCP соединяется, но тут же рвёт: пробуем только uTP
     busy: bool,
     rumor: bool, // назвал только другой пир: такое место уступает адресу от трекера и DHT
+    /// Кто назвал первым. Только для счёта: кому звонить, от этого не зависит.
+    pub origin: Origin,
 }
 
 impl Cand {
+    /// Прежние неудачи ничего не значат, а откуда адрес, помним.
+    pub fn forget(&mut self) {
+        *self = Cand { origin: self.origin, ..Cand::default() };
+    }
+
     fn free(&self, a: &Addr, ours: Option<IpAddr>, mem: &Memory, now: u64) -> bool {
         self.next <= now && self.fits(a, ours, mem)
     }
@@ -124,18 +132,27 @@ impl Default for Dialer {
 
 impl Dialer {
     pub fn add(&mut self, v: impl IntoIterator<Item = Addr>) {
+        self.add_from(Origin::Link, v);
+    }
+
+    pub fn add_from(&mut self, origin: Origin, v: impl IntoIterator<Item = Addr>) {
+        self.add_named(v.into_iter().map(|a| (a, origin)));
+    }
+
+    /// Одной пачкой и в порядке прихода: при полном списке от этого зависит, кто в нём останется.
+    pub fn add_named(&mut self, v: impl IntoIterator<Item = (Addr, Origin)>) {
         self.take(v, false);
     }
 
     /// Адреса, которые назвали пиры: выдумать их ничего не стоит.
     pub fn rumors(&mut self, v: impl IntoIterator<Item = Addr>) {
-        self.take(v, true);
+        self.take(v.into_iter().map(|a| (a, Origin::Pex)), true);
     }
 
-    fn take(&mut self, v: impl IntoIterator<Item = Addr>, rumor: bool) {
-        let mut new: Vec<Addr> =
-            v.into_iter().map(ts_sys::net::plain).filter(|a| fit(a) && (self.v6 || a.is_ipv4()) && !self.blocked.has(a.ip())).collect();
-        new.retain(|a| match self.all.get_mut(a) {
+    fn take(&mut self, v: impl IntoIterator<Item = (Addr, Origin)>, rumor: bool) {
+        let good = |a: &Addr| fit(a) && (self.v6 || a.is_ipv4()) && !self.blocked.has(a.ip());
+        let mut new: Vec<(Addr, Origin)> = v.into_iter().map(|(a, o)| (ts_sys::net::plain(a), o)).filter(|n| good(&n.0)).collect();
+        new.retain(|(a, _)| match self.all.get_mut(a) {
             Some(c) => {
                 c.rumor &= rumor;
                 false
@@ -163,9 +180,9 @@ impl Dialer {
                 self.all.remove(a);
             });
         }
-        for a in new {
+        for (a, origin) in new {
             if self.all.len() < self.reserve {
-                self.all.entry(a).or_insert(Cand { rumor, ..Cand::default() });
+                self.all.entry(a).or_insert(Cand { rumor, origin, ..Cand::default() });
             }
         }
     }
@@ -233,7 +250,7 @@ impl Dialer {
         self.all.values_mut().filter(|c| c.busy).for_each(|c| c.anew = true);
         self.all.values_mut().filter(|c| !c.busy).for_each(|c| {
             if c.fails > 0 || c.other || c.utp {
-                *c = Cand { rumor: c.rumor, ..Cand::default() };
+                *c = Cand { rumor: c.rumor, origin: c.origin, ..Cand::default() };
             }
         });
     }
@@ -267,7 +284,7 @@ impl Dialer {
             (c.other, c.utp) = (false, false);
         }
         if anew && !reached {
-            *c = Cand { rumor: c.rumor, ..Cand::default() };
+            *c = Cand { rumor: c.rumor, origin: c.origin, ..Cand::default() };
         } else if refused && !c.other && !self.encrypt {
             (c.other, c.next) = (true, now);
         } else if refused && tcp {
@@ -312,6 +329,23 @@ mod tests {
         };
         assert_eq!(known(false), ["9.9.9.9:5"], "IPv4 в обёртке — обычный IPv4");
         assert_eq!(known(true), ["9.9.9.9:5", "[2001:db8::1]:5"]);
+    }
+
+    #[test]
+    fn the_first_to_name_an_address_is_remembered() {
+        let (mut d, mem) = (Dialer::default(), Memory::default());
+        let a: Addr = "9.9.9.9:5".parse().unwrap();
+        d.rumors([a]);
+        d.add_from(Origin::Tracker, [a]);
+        assert!(d.all[&a].origin == Origin::Pex && !d.all[&a].rumor);
+        d.next(&mem, SEC).unwrap();
+        d.demand(true, false);
+        d.gone(a, false, false, true, SEC);
+        d.next(&mem, SEC).unwrap();
+        d.gone(a, false, false, true, SEC);
+        d.demand(false, false);
+        d.all.get_mut(&a).unwrap().forget();
+        assert_eq!(d.all[&a].origin, Origin::Pex);
     }
 
     #[test]
@@ -514,6 +548,18 @@ mod tests {
         d.gone(dead, false, false, true, SEC);
         d.rumors([a(500)]);
         assert!(!d.all.contains_key(&a(500)) && d.all.contains_key(&dead));
+    }
+
+    /// Трекер и DHT ответили разом, а список полон: адрес, уступивший место, той же пачкой не возвращается.
+    #[test]
+    fn one_batch_does_not_bring_back_the_dead() {
+        let (mut d, mem) = (Dialer { reserve: 60, ..Dialer::default() }, Memory::default());
+        let a = |i: u32| Addr::new(std::net::Ipv4Addr::from(0x0b00_0000 + i).into(), 1000);
+        d.add((0..60).map(a));
+        let (dead, ..) = d.next(&mem, SEC).unwrap();
+        d.gone(dead, false, false, true, SEC);
+        d.add_named([(a(100), Origin::Tracker), (dead, Origin::Dht)]);
+        assert!(!d.all.contains_key(&dead) && d.all[&a(100)].origin == Origin::Tracker && d.all.len() == 60);
     }
 
     #[test]

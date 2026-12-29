@@ -189,14 +189,92 @@ fn errors_named() {
     }
 }
 
-/// Любая ошибка в разделе [dlna] не даёт модулю запуститься: он узнаёт о ней из строки `error`.
+/// Ошибка в любой строке модуля — обычное значение, а модуль работает: о ней сказано в журнале и на странице.
 #[test]
-fn mistake_shuts_dlna() {
-    for bad in ["allow = 192.168.1.20, тв", "alow = 192.168.1.20", "allow 192.168.1.20", "allow = all\nallow = 192.168.1.20"] {
-        for text in [format!("[dlna]\n{bad}\n[modules]\ndlna = yes\n"), format!("[modules]\ndlna = yes\n[dlna]\n{bad}")] {
-            let set = page(&text).c.now().module_set("dlna");
-            assert!(set.get("error").is_some_and(|e| e.contains("строка")), "{text}: {set:?}");
-        }
+fn module_lines_take_defaults() {
+    for (name, bad, usual) in [
+        ("dlna.allow", "192.168.1.20, тв", "all"),
+        ("https.port", "8o91", "8091"),
+        ("https.port", "0", "8091"),
+        ("https.redirect", "дa", "no"),
+        ("https.http_media", "1", "no"),
+        ("https.only", "дa", "no"),
+        ("password.user", "a:b", "admin"),
+        ("password.open_search", "вкл", "no"),
+        ("msx.remove", "1", "no"),
+        ("msx.folder", "video", ""),
+        ("msx.sites", "a.example, b/c", "tsmsx.yourok.ru, msx.benzac.de"),
+        ("watch_folder.path", "папка", ""),
+        ("fuse.path", "папка", ""),
+        ("sitefilter.sites", "a.example, *.b", ""),
+        ("search_torznab.url", "ftp://h", ""),
+        ("search_torznab.categories", "фильмы", "5000,2000"),
+        ("tmdb.url", "https://a b", "https://api.themoviedb.org"),
+        ("tmdb.images", "ftp://a", "https://image.tmdb.org"),
+        ("tmdb.images_ru", "a?b", "https://imagetmdb.com"),
+        ("transcode.convert", "h264, h256", "no"),
+        ("transcode.keep_audio", "dts", "no"),
+        ("transcode.bitrate", "10 Mbit", "10000"),
+        ("transcode.audio_bitrate", "1", "256"),
+        ("transcode.audio_channels", "9", "0"),
+        ("transcode.gpu", "1", "yes"),
+        ("transcode.fast", "1", "no"),
+        ("transcode.subtitles", "?", "yes"),
+        ("transcode.max", "0", "4"),
+    ] {
+        let (section, key) = name.split_once('.').unwrap();
+        let p = page(&format!("[{section}]\n{key} = {bad}\n"));
+        assert_eq!(p.c.now().module_set(section)[key], usual, "{name}");
+        let all = p.c.problems();
+        let word = if usual.is_empty() { "не задано" } else { usual };
+        assert!(all.len() == 1 && all[0].contains(&format!("строка 2, [{section}] {key}: ")) && all[0].contains(word), "{all:?}");
+        // со страницы такое не записать, и сказано, что не так
+        let set = BTreeMap::from([(section.to_string(), map(&[(key, bad)]))]);
+        assert!(page("").c.prepare_modules(&set).is_err(), "{name}");
+    }
+    for (section, line) in [
+        ("https", "port = 443"),
+        ("msx", "sites = http://a.example/, 10.0.0.1:80, [fd00::1]:80"),
+        ("sitefilter", "sites = пример.рф, bücher.example., a-b.example"),
+        ("search_torznab", "url = 192.168.1.10:9117/api"),
+        ("search_torznab", "url = http://я:п@h/x?apikey=k"),
+        ("search_torznab", "categories = 5000, 2000"),
+        ("tmdb", "url = api.example.com/3/"),
+        ("transcode", "convert = H265, hdr"),
+        ("transcode", "keep_audio = ac3,eac3"),
+        ("transcode", "max ="),
+    ] {
+        assert_eq!(problems(&format!("[{section}]\n{line}\n")), "", "{line}");
+    }
+    // остальные строки того же раздела действуют, а «да» доходит до модуля как yes
+    let set = page("[transcode]\nbitrate = x\ngpu = off\nfast = да\n").c.now().module_set("transcode");
+    assert_eq!(set, map(&[("bitrate", "10000"), ("gpu", "no"), ("fast", "yes")]));
+    // нет одного из файлов — не берём оба, и сервер запускается со своим сертификатом
+    let here = std::env::current_exe().unwrap().display().to_string();
+    let p = page(&format!("[https]\ncert = {here}\nkey = {}\nonly = yes\n", full("нет-такого.pem")));
+    assert_eq!(p.c.now().module_set("https"), map(&[("only", "yes")]));
+    assert!(p.c.problems().len() == 1 && p.c.problems()[0].contains("такого файла нет"));
+    let both = page(&format!("[https]\ncert = {here}\nkey = {here}\n"));
+    assert!(both.c.problems().is_empty() && both.c.now().module_set("https").len() == 2);
+    let sites = page("[msx]\nsites = http://a.example/, 10.0.0.1:80\n").c.now().module_set("msx");
+    assert_eq!(sites["sites"], "a.example, 10.0.0.1");
+    for line in ["listen 10.8.0.2:50000", "listen: 10.8.0.2"] {
+        let got = problems(&format!("[network]\n{line}\n"));
+        assert!(got.contains("мимо"), "{got}");
+    }
+    // без перевода на HTTPS http_media не даёт модулю запуститься
+    assert_eq!(page("[https]\nredirect = дa\nhttp_media = yes\n").c.now().module_set("https"), map(&[("redirect", "no")]));
+    assert_eq!(page("[https]\nhttp_media = yes\n").c.now().module_set("https"), map(&[("http_media", "yes")]));
+}
+
+/// Ошибка в разделе [dlna] модуль не останавливает: действует `all`.
+#[test]
+fn mistake_leaves_dlna_open() {
+    for bad in ["allow = 192.168.1.20, тв", "alow = 192.168.1.20", "allow 192.168.1.20"] {
+        let p = page(&format!("[modules]\ndlna = yes\n[dlna]\n{bad}\nname = a\n"));
+        let set = p.c.now().module_set("dlna");
+        assert!(p.c.now().module("dlna") && set["name"] == "a" && !set.contains_key("error"), "{bad}: {set:?}");
+        assert!(set.get("allow").is_none_or(|a| a == "all") && p.c.problems().len() == 1, "{bad}: {set:?}");
     }
     assert_eq!(page("[dlna]\nAllow = 192.168.1.20").c.now().module_set("dlna"), map(&[("allow", "192.168.1.20")]));
     let mut p = page("[typo]\n[dlna]\n[server]\nport = x\n[dlna]\nname = a\nallow = \"192.168.1.20, fd00::/8\" # тв\n[telegram]\nx = 1\n");
@@ -211,7 +289,7 @@ fn mistake_shuts_dlna() {
     assert_eq!(p.c.now().module_set("dlna")["allow"], "home");
 }
 
-/// Решает первая буква, а непонятное в строке пароля включает пароль.
+/// Решает первая буква, а в строке пароля «нет» — только точное слово; остальное там ошибка.
 #[test]
 fn yes_by_first_letter() {
     for (val, on, pass) in [
@@ -226,23 +304,25 @@ fn yes_by_first_letter() {
         ("off", false, false),
         ("FALSE", false, false),
         ("Нет", false, false),
-        // пароль выключают только точные слова
-        ("nope", false, true),
-        ("nikita85", false, true),
-        ("none", false, true),
     ] {
         let p = page(&format!("[peers]\nupnp = {val}\n[modules]\ndlna = {val}\npassword = {val}\n"));
         let v = p.c.now();
         assert_eq!((v.yes("peers.upnp"), v.module("dlna"), v.module("password")), (on, on, pass), "{val}");
-        assert_eq!(p.c.problems().len(), (on != pass) as usize, "{val}");
-        assert!(page(&format!("[modul]\npassword = {val}\n")).c.now().module("password") == pass, "не в своём разделе: {val}");
+        assert!(p.c.problems().is_empty(), "{val}");
+        assert!(!page(&format!("[modul]\npassword = {val}\n")).c.now().module("password"), "не в своём разделе: {val}");
+    }
+    for val in ["nope", "nikita85", "none", "вкл"] {
+        for (own, on) in [("", false), ("[password]\npassword = п\n", true)] {
+            let p = page(&format!("[modules]\npassword = {val}\n{own}"));
+            assert_eq!((p.c.now().module("password"), p.c.problems().len()), (on, 1), "{val}: как без этой строки");
+        }
     }
     for val in ["", "1", "0", "вкл", "\"yes\"", "ok"] {
         let p = page(&format!("[peers]\nupnp = {val}\n[modules]\nweb = {val}\ndlna = {val}\npassword = {val}\n"));
         let v = p.c.now();
-        assert_eq!((v.yes("peers.upnp"), v.module("web"), v.module("dlna"), v.module("password")), (true, true, false, true), "{val}");
+        assert_eq!((v.yes("peers.upnp"), v.module("web"), v.module("dlna"), v.module("password")), (true, true, false, false), "{val}");
         let all = p.c.problems().join("\n");
-        assert!(all.contains("[modules] password: нужно yes или no. Считаем, что пароль включён"), "{val}: {all}");
+        assert!(all.contains("[modules] password: нужно yes или no. Действует обычное"), "{val}: {all}");
     }
     assert!(!page("").c.now().module("password"));
     // со страницы — обычные yes и no, а непонятное не принимается вовсе
@@ -257,75 +337,33 @@ fn yes_by_first_letter() {
     assert!(p.c.problems().is_empty());
 }
 
-/// Ошибка в адресе для пиров не должна открывать все адреса: его задают ради VPN.
+/// Ошибка в адресе для пиров — это `all`, без исключения для VPN (решение владельца), но о ней сказано.
 #[test]
-fn bad_listen_is_not_all() {
-    let lost = |line: &str| {
-        let p = page(&format!("[network]\n{line}\n"));
-        let told = p.c.problems().iter().any(|l| l.contains("[network] listen") && l.contains("качать не будет"));
-        assert_eq!(told, p.c.now().lost_listen(), "{line}: {:?}", p.c.problems());
-        told
-    };
+fn bad_listen_is_all() {
     for line in [
         "listen = 10.8.0.2",
-        "listen = 10.8.0.2:",
         "listen = 10.8.0.2:0",
         "listen = 10.8.0.:50000",
         "listen = tun0",
-        "listen = 50000",
-        "listen = 10.8.0.2:50000:",
+        "listen =",
+        "listen = :50000",
         "listen 10.8.0.2:50000",
         "Listen: 10.8.0.2:50000",
         "listen [fd00::2]",
         "listen: [fd00::2]",
-        "listen 10.8.0.2:50000 [vpn]",
         "listen: = 10.8.0.2:50000",
-        "listen 10.8.0.2:50000 dev=tun0",
-        "listen 10.8.0.2:50000\nlisten =",
-        "listen =\nlisten 10.8.0.2:50000",
-        "listen =\nlisten = 10.8.0.2:50000",
+        "lisen = 10.8.0.2:50000",
     ] {
-        assert!(lost(line), "{line}");
-    }
-    for line in ["", "listen = all", "#listen = tun0", "listen = 10.8.0.2:50000", "listen = [fd00::2]:50000", "listener 5"] {
-        assert!(!lost(line), "{line}");
-    }
-    // Адреса не назвали никакого — качаем, как без строки, но об ошибке говорим.
-    for line in ["listen =", "listen = :50000", "listen", "listen :50000", "Listen:50000"] {
-        assert!(!lost(line), "{line}");
-        let p = page(&format!("[network]\n{line}\n"));
-        assert!(p.c.problems().iter().any(|l| l.contains("[network] listen") && l.contains("качает на всех")), "{line}");
-        assert!(p.c.now().engine().listen.is_none(), "{line}");
-    }
-    // Ключ запуска главнее строки файла, ошибка в ней уже ни на что не влияет.
-    let p = page_with("[network]\nlisten = tun0\n", &[("network.listen", "10.8.0.2:50000".into())], None);
-    assert!(!p.c.now().lost_listen() && p.c.now().engine().listen.is_some());
-    // Исправили: качалка включится только после перезапуска, и страница об этом говорит, даже если теперь там all.
-    let mut p = page("[network]\nlisten = tun0\n");
-    assert!(!p.item("network.listen").waiting);
-    p.save(&[("network.listen", "all")]);
-    assert!(p.item("network.listen").waiting && p.c.problems().is_empty());
-    p.again();
-    assert!(!p.item("network.listen").waiting && !p.c.now().lost_listen());
-    // Строку без «=» тоже можно исправить и сбросить со страницы.
-    for line in ["listen [fd00::2]", "listen: = 10.8.0.2:50000"] {
         let p = page(&format!("[network]\n{line}\ndns = 9.9.9.9\n"));
-        p.save(&[("network.listen", "10.8.0.2:50000")]);
-        assert!(p.c.problems().is_empty() && p.text().contains(&format!("#{line}\n")), "{line}: {}", p.text());
+        assert!(p.c.now().engine().listen.is_none() && p.c.now().list("network.dns").len() == 1, "{line}");
+        assert_eq!(p.c.problems().len(), 1, "{line}: {:?}", p.c.problems());
     }
-    for val in ["10.8.0.2:50000", "all", ""] {
-        let mut p = page("[network]\nlisten 10.8.0.2:50000  # VPN\ndns = 9.9.9.9\n");
-        p.save(&[("network.listen", val)]);
-        assert!(p.c.problems().is_empty() && p.text().contains("#listen 10.8.0.2:50000  # VPN\n"), "{val}: {}", p.text());
-        p.again();
-        assert_eq!((p.c.now().lost_listen(), p.c.now().engine().listen.is_some()), (false, val.contains(':')), "{val}");
-    }
+    assert!(problems("[network]\nlisten = tun0").contains("мимо него"));
     // Верная строка рядом с испорченной действует, в каком бы порядке они ни стояли.
     for text in ["listen 1.2.3.4\nlisten = 10.8.0.2:50000", "listen = 10.8.0.2:50000\nlisten 1.2.3.4"] {
-        let v = page(&format!("[network]\n{text}\n")).c.now();
-        assert!(!v.lost_listen() && v.engine().listen.is_some(), "{text}");
+        assert!(page(&format!("[network]\n{text}\n")).c.now().engine().listen.is_some(), "{text}");
     }
-    // Общий сброс не трогает адрес, как и прокси: иначе качалка пошла бы мимо VPN.
+    // Общий сброс не трогает адрес, как и прокси: его вписали нарочно.
     let p = page("[peers]\nupnp = no\n[network]\nlisten = 10.8.0.2:50000\n");
     p.c.commit(p.c.prepare_reset(Scope::All).unwrap()).unwrap();
     assert!(p.text().contains("listen = 10.8.0.2:50000") && !p.text().contains("upnp = no"), "{}", p.text());
@@ -349,16 +387,23 @@ fn bad_line_takes_default() {
     assert!(!all.contains("secret"));
 }
 
+/// Место кэша потеряно — он в памяти, размер из своей строки, но не больше 60 % памяти. На диске предела нет.
 #[test]
-fn two_exceptions() {
+fn rules_and_cache_place() {
     let c = Conf::parse("[speed]\nmax = 100 Mbit\nuntil 5 min = 50 Mbi\nthen = 10 Mbit\n");
     assert!(c.rules.is_empty() && !c.line("speed.max").unwrap().bad);
     for text in ["path = cache".to_string(), "path = ".into(), format!("place = dsk\npath = {}", full("cache"))] {
         let place = if text.contains("place") { "" } else { "place = disk\n" };
-        let p = page(&format!("[cache]\n{place}{text}\nsize = 45 GB\n"));
-        let e = p.c.now().engine();
-        assert_eq!((e.cache_dir, e.cache_size), (None, 64 << 20), "{text}");
+        for (size, got) in [("45 GB", (10u64 << 30) * 6 / 10), ("500 MB", 500 << 20)] {
+            let p = page_with(&format!("[cache]\n{place}{text}\nsize = {size}\n"), &[], Some(10 << 30));
+            let e = p.c.now().engine();
+            assert_eq!((e.cache_dir, e.cache_size), (None, got), "{text}");
+        }
     }
+    let dir = full("cache");
+    let p = page_with(&format!("[cache]\nplace = disk\npath = {dir}\nsize = 45 GB\n"), &[], Some(1 << 30));
+    let e = p.c.now().engine();
+    assert_eq!((e.cache_dir, e.cache_size), (Some(dir.into()), 45 << 30));
 }
 
 #[test]
@@ -466,7 +511,7 @@ fn undo() {
 #[test]
 fn reset() {
     let p = page(
-        "[vars]\np = 9000\n[server]\nport = p\n[cache]\nsize = 2 GB  # много\nahead = 80%\n[peers]\ndht = no\n[network]\nproxy = socks5://a:b@h:1\n[urgent]\ndelay = 9 h\n[speed]\nthen = 9 Mbit\n",
+        "[vars]\np = 9000\n[server]\nport = p\n[cache]\nsize = 2 GB  # много\nahead = 80%\n[peers]\ndht = no\n[network]\nproxy = socks5://a:b@h:1\nproxy_mode = full\n[urgent]\ndelay = 9 h\n[speed]\nthen = 9 Mbit\n",
     );
     let go = |s| p.c.commit(p.c.prepare_reset(s).unwrap()).unwrap();
     go(Scope::One("cache.ahead"));
@@ -477,6 +522,8 @@ fn reset() {
     let v = p.c.now();
     assert!(v.yes("peers.dht") && v.engine().pace.is_none() && p.c.problems().is_empty());
     assert_eq!((v.num("server.port"), v.text("network.proxy")), (9000., "socks5://a:b@h:1"));
+    // Сбросился бы режим — пиры пошли бы мимо прокси и увидели бы настоящий адрес.
+    assert_eq!(v.text("network.proxy_mode"), "full");
     assert!(p.text().contains("size = 64 MB # много"), "{}", p.text());
     assert!(p.c.prepare_reset(Scope::All).is_err());
 }
@@ -648,7 +695,7 @@ fn app_changes_file_value_for_a_while() {
 #[test]
 fn memory_cap() {
     let p = page_with("[vars]\nn = 50\n[cache]\nplace = ram\nsize = 45 GB\n[peers]\nconnections = n\n", &[], Some(2 << 30));
-    let cap = (2147483648f64 * 0.8) as i64;
+    let cap = (2147483648f64 * 0.6) as i64;
     assert_eq!((p.c.now().num("cache.size") as i64, p.c.now().num("peers.connections")), (cap, 50.));
     let mut back = p.c.old(true);
     back["ReaderReadAHead"] = 80.into();
@@ -1255,167 +1302,72 @@ fn recorded_password_is_on() {
     assert!(p.c.prepare_modules(&set("modules", "password", "nope")).is_err());
 }
 
-/// Строка пароля или списка, которая из-за опечатки не действует, доступ не открывает.
+/// Опечатка в строке пароля пароль не включает, без исключений (решение владельца), но об этом сказано прямо, а
+/// само значение не показано.
 #[test]
-fn typo_does_not_open() {
+fn password_typo_opens_and_says_so() {
     for text in [
         "[modules]\npassword yes",
         "[modules]\nPasswrd = yes",
         "[module]\npassword = yes",
         "[modules\npassword = yes",
-        "[server]\nport = 8090\n[modules\npassword = yes",
-        "[modules]\npassword = no\ndlna = no\n[modules]\npassword = yes",
-        "[modul]\npassword = yes\n[modules]\npassword = no",
         "password = yes",
-        "[vars]\np = 1\n[modules\npassword = yes",
         "[vars]\npassword = yes",
-        "[password]\nuser = a\n[modules\npassword = yes",
-        "[modules]\npasword = 1",
         "[modules]\npasswd: yes",
-        "[modul]\npassword = \"yes\"",
         "[modules] password = yes",
-        "[password]\npassword = тайна\nmodules]\npassword = yes",
-        "[password]\npassword = тайна\nmodules\npassword = yes",
-        "[modules]\npassword",
-        "[modules]\n\"password\" = yes",
-        "[modules]\n- password: yes",
         "[modules]\nрassword = yes",
-        "[modules]\n\u{200b}password = yes",
-        "[modules]\nmodules.password = yes",
-        "[modules]\nhttpauth = yes",
         "[modules]\nпароль = yes",
-        "[modules\npassword = 1",
-        "[modul]\npassword = yess",
-        "password = 1",
-        "[password]\nuser = я\npasword = п",
-        "[password]\npass = п",
-        "[password]\nпароль = п",
-        "[password]\n\"password\" = п",
-        "[password]\npassword: п",
-        "[password]\npassword: п]",
-        "[password]\npassword: сек=рет",
-        "[password]\npassword п",
-        "[password]\npassword п=",
-        "[password]\npassword =\npassword = п",
-        "[password]\npasword = п\n[modules]\nweb = yes",
+        "[pasword]\nuser = a\npassword = тайна",
+        "[password\npassword = тайна",
+        "[password: тайна]",
+        "[password = тайна]",
+        "[password] password = тайна",
+        "[password]\npasword = тайна",
+        "[password]\nпароль = тайна",
+        "[password]\npassword: тайна",
+        "[password]\npassword: тайна]",
+        "[password]\npassword тайна",
+        "[password]\npassword =\npassword = тайна",
+        "[server]\npassword = тайна",
+        "[server] password = тайна",
+        "[server]\npassword: тайна]",
+        "[access]\nuser = я\npassword = тайна",
+        "[https]\nPassword = \"тайна\"",
+        "[telegram]\npasword = тайна",
     ] {
-        let p = page(text);
+        let p = page(&format!("{text}\n[peers]\ndht = no\n"));
         let all = p.c.problems().join("\n");
-        assert!(p.c.now().module("password") && all.contains("Считаем, что пароль включён"), "{text}: {all}");
+        assert!(!p.c.now().module("password") && !p.c.now().yes("peers.dht"), "{text}: {all}");
+        let line = text.lines().count();
+        assert!(all.contains(&format!("строка {line}: похоже на строку о пароле")) && all.contains("открыт всем"), "{text}: {all}");
+        assert!(!all.contains("тайна"), "{text}: {all}");
+        // верный пароль в своём разделе действует, что бы ни стояло рядом
+        let p = page(&format!("[password]\npassword = п\n[server]\n{text}\n"));
+        assert_eq!(p.c.now().module_set("password")["password"], "п", "{text}");
+        assert!(p.c.now().module("password") && !p.c.problems().join("").contains("похоже на строку"), "{text}");
     }
     for text in [
-        "[modules]\npassword = no\n[password]\npassword = yes1\npasword = yes2",
+        "[modules]\npassword = no\n[password]\npasword = п",
         "[module]\npassword = no",
-        "[module]\n#password = yes\nweb = yes",
-        "[modules]\nпароль = нет",
         "[modules]\npasword = no",
-        "[modules] password = no",
         "[network]\nproxy_password = yT7",
         "[network]\npassive = 2",
-        "[password]\npassword: п\n[modules]\npassword = no",
         "[password]\npassword =",
-        "[password]\npassword = \"\"",
-        "[password]\npassword =\npassword =",
         "[password]\npasword =",
         "[password]\nuser: passat",
         "[password]\npassword: no",
-        "[password]\npassword no",
-        "[password]\npasword = no",
-        "[password]\nпароль: Нет",
-        "[password]\npassword: \"off\"",
-    ] {
-        assert!(!page(text).c.now().module("password"), "{text}");
-    }
-    for text in [
-        "[dnla]\nallow = 10.0.0.1",
-        "[dlna\nallow = 10.0.0.1",
-        "[discovery]\nname = a\nallow = 10.0.0.1",
-        "[server]\nallow = home\n[dlna\nallow = 10.0.0.1",
-        "[vars]\nallow = 10.0.0.1",
-        "[dlna\nallow: 10.0.0.1",
-        "[dlna] allow = 10.0.0.1",
-        "[dlna]\nname = a\npassword\nallow = 10.0.0.1",
-        "[dlna password]\nallow = 10.0.0.1",
-        "[pasword] allow = 10.0.0.1",
-    ] {
-        assert!(page(text).c.now().module_set("dlna").contains_key("error"), "{text}");
-    }
-    assert!(!page("[server]\nallow = 10.0.0.1").c.now().module_set("dlna").contains_key("error"));
-}
-
-/// Опечатка в заголовке `[password]`: раздел действует, и записанный пароль подходит. Раньше сервер оставался открытым.
-#[test]
-fn typo_in_the_password_header() {
-    for head in ["[pasword]", "[passwords]", "[Пароль]", "[рassword]", "[password", "password]", "password", "[passwrod", "[pasword] #"]
-    {
-        for before in ["", "[server]\nport = 8090\n"] {
-            let p = page(&format!("{before}{head}\nuser = a\npassword = тайна\n[peers]\ndht = no"));
-            let (now, all) = (p.c.now(), p.c.problems().join("\n"));
-            assert!(now.module("password") && !now.yes("peers.dht"), "{head}: {all}");
-            assert_eq!(now.module_set("password").get("password").map(String::as_str), Some("тайна"), "{head}");
-            assert!(all.contains("Считаем разделом [password]") && !all.contains("тайна"), "{head}: {all}");
-        }
-        assert!(!page(&format!("{head}\nuser = a\npassword =")).c.now().module("password"), "{head}: пароля нет");
-        assert!(!page(&format!("{head}\npassword = тайна\n[modules]\npassword = no")).c.now().module("password"), "{head}: отказ главнее");
-    }
-    for text in ["[pasword]\nauth = yes", "[password] auth = yes"] {
-        assert!(page(text).c.now().module("password"), "{text}");
-    }
-    // Пароль попал в сам заголовок: какой он, не поймём, поэтому не пускаем никого.
-    for text in ["[password: тайна]", "[password = тайна]", "[password] password = тайна", "[pasword] password: тайна"]
-    {
-        let p = page(text);
-        let all = p.c.problems().join("\n");
-        assert!(p.c.now().module("password") && !all.contains("тайна"), "{text}: {all}");
-    }
-    assert!(!page("[passwd]\nport = 1\n[server]\nport = 9000").c.now().module("password"));
-}
-
-/// Пароль вписан не в `[password]`: какой он, не гадаем, но сервер не открыт (решение владельца от 28.12.2026).
-#[test]
-fn password_in_a_wrong_section() {
-    for text in [
-        "[server]\npassword = тайна",
-        "[server] password = тайна",
-        "[server]\npasswrd = тайна",
-        "[access] password: тайна",
-        "[password]\nuser = я\n[server] password = тайна",
-        "[server]\npassword: тайна]",
-        "[server]\nport = 8090\npassword: тайна",
-        "[https]\npassword = тайна",
-        "[https]\nPassword = \"тайна\"",
-        "[dlna]\nname = a\nпароль = тайна",
-        "[telegram]\npasword = тайна",
-        "[vars]\npassword = тайна",
-        "[access]\nuser = я\npassword = тайна",
-        "[server]\npassword = тайна\n[password]\nuser = я",
-        "[server]\npassword = тайна\n[password]\npassword =",
-    ] {
-        let p = page(text);
-        let (now, all) = (p.c.now(), p.c.problems().join("\n"));
-        let line = text.lines().position(|l| l.contains("тайна")).unwrap() + 1;
-        assert!(now.module("password") && now.module_set("password").get("password").is_none_or(String::is_empty), "{text}: {all}");
-        assert!(all.contains(&format!("строка {line}: похоже на пароль сервера")) && !all.contains("тайна"), "{text}: {all}");
-        // Копия `.last` берётся вместе с ошибкой: файл опустел, а сервер по-прежнему закрыт.
-        p.c.keep_last();
-        fs::write(p.dir.join(NAME), "").unwrap();
-        let (again, notes) = Config::open(&p.dir, &[]).unwrap();
-        assert!(again.now().module("password") && notes.join("").contains("похоже на пароль сервера"), "{text}: {notes:?}");
-        // Строку перенесли — раздел [password] действует, и в списке отмены пароля не видно.
-        fs::write(p.dir.join(NAME), "[password]\npassword = п\n").unwrap();
-        assert!(!format!("{:?}", p.c.undo_lines()).contains("тайна"), "{text}");
-    }
-    for text in [
-        "[server]\npassword = тайна\n[modules]\npassword = no",
-        "[server]\npassword = no",
-        "[server]\npassword =",
+        "[passwd]\nport = 1\n[server]\nport = 9000",
         "[server]\n#password = тайна",
     ] {
-        assert!(!page(text).c.now().module("password"), "{text}");
+        let p = page(text);
+        assert!(!p.c.now().module("password") && !p.c.problems().join("").contains("похоже на строку"), "{text}");
     }
-    let good = page("[server]\npassword = тайна\n[password]\npassword = п");
-    assert_eq!(good.c.now().module_set("password")["password"], "п");
-    assert!(!good.c.problems().join("").contains("похоже на пароль сервера"));
+    // Пароль со страницы лежит отдельно, и ошибка в файле его не снимает.
+    let mut p = page("[server]\nport = 8090\n");
+    p.c.commit(p.c.prepare_modules(&BTreeMap::from([("password".to_string(), map(&[("password", "п")]))])).unwrap()).unwrap();
+    fs::write(p.dir.join(NAME), "[modules]\npassword = вкл\n").unwrap();
+    p.again();
+    assert!(p.c.now().module("password"));
 }
 
 /// Пароль, написанный с ошибкой, не попадает ни в журнал, ни на страницу.
@@ -1430,7 +1382,8 @@ fn mistyped_password_is_not_shown() {
     p.save(&[("peers.dht", "no")]);
     fs::write(p.dir.join(NAME), "[peers]\ndht = no\n").unwrap();
     let shown = format!("{:?}{:?}", p.c.undo_lines(), p.c.problems());
-    assert!(shown.contains("modules.password") && !shown.contains("сек"), "{shown}");
+    assert!(!shown.contains("сек"), "{shown}");
+    assert!(!p.c.undo_lines().is_empty(), "проверять нечего");
 }
 
 /// Имя с двоеточием — уже кусок значения: его не показываем ни в каком разделе.
@@ -1484,11 +1437,11 @@ fn unread_file_stays() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Сброс открывает сервер, который заперла строка с ошибкой или файл в UTF-16.
+/// Сброс открывает сервер, который запер файл в UTF-16 или пароль без логина.
 #[test]
 fn reset_unlocks() {
     let wide: Vec<u8> = "[modules]\npassword = yes\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    for text in [&wide[..], b"[modules]\npassword yes\n", b"[modules\npassword = yes\n"] {
+    for text in [&wide[..], b"[modules]\npassword = yes\n"] {
         let dir = folder();
         fs::write(dir.join(NAME), text).unwrap();
         assert!(Config::open_with(&dir, &[], None).unwrap().0.now().module("password"));
@@ -1509,16 +1462,6 @@ fn good_copy_keeps_new_protection() {
     let v = Config::open_with(&p.dir, &[], None).unwrap().0.now();
     assert!(v.module("password") && v.module_set("password")["password"] == "п");
     assert_eq!((v.num("server.port"), v.list("server.allow").to_vec()), (8090., vec!["192.168.1.5".to_string()]));
-}
-
-/// Пароль, который включила строка с ошибкой, неудачный перезапуск не снимает.
-#[test]
-fn good_copy_keeps_password() {
-    let p = page("[module]\npassword = yes\n");
-    p.c.keep_good().unwrap();
-    fs::write(p.dir.join(NAME), "").unwrap();
-    assert!(restore_good(&p.dir).unwrap());
-    assert!(Config::open_with(&p.dir, &[], None).unwrap().0.now().module("password"));
 }
 
 /// Сломанный заголовок рядом: строка со страницы либо действует, либо не принята.
@@ -1616,15 +1559,14 @@ fn spoiled_secrets() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Прокси вписан с ошибкой: качалка получает адрес, с которым в сеть не выйдет, а не «без прокси».
+/// Прокси вписан с ошибкой — прокси нет, режим с ошибкой — только трекеры (решение владельца).
 #[test]
-fn broken_proxy_is_not_no_proxy() {
+fn broken_proxy_is_no_proxy() {
     let proxy = |text: &str| page(&format!("[network]\n{text}\n")).c.now().engine().proxy.map(|p| (p.url, p.mode));
-    let lost = Some((String::new(), ts_contract::ProxyMode::All));
-    assert_eq!(proxy("proxy = sock5://h:1"), lost);
-    assert_eq!(proxy("proxy = socks5://h:1\nproxy_mode = ful"), lost);
-    assert_eq!((proxy("proxy_mode = ful"), proxy("")), (None, None));
-    assert_eq!(proxy("proxy = socks5://h:1").unwrap().1, ts_contract::ProxyMode::Trackers);
+    assert_eq!((proxy("proxy = sock5://h:1"), proxy("proxy_mode = ful"), proxy("")), (None, None, None));
+    let only_trackers = Some(("socks5://h:1".to_string(), ts_contract::ProxyMode::Trackers));
+    assert_eq!((proxy("proxy = socks5://h:1\nproxy_mode = ful"), proxy("proxy = socks5://h:1")), (only_trackers.clone(), only_trackers));
+    assert!(problems("[network]\nproxy = sock5://h:1").contains("напрямую") && problems("[network]\nproxy_mode = ful").contains("пиры"));
 }
 
 /// Без файла настроек качалка получает те же числа, что зашиты в ней самой: иначе настройка с обычным значением
@@ -1653,4 +1595,111 @@ fn old_files_keep_working_without_dropped_settings() {
     assert!(text.contains("stream_buffer = 2 MB") && text.contains("trials"), "{text}");
     assert_eq!(Conf::parse("[expert]\nstream_bufer = 1 MB\n").problems.len(), 1, "об опечатке по-прежнему говорим");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Прежняя версия перечисляет защитные строки, новая говорит, каких не поняла. Новую изображает файл с ошибкой.
+#[test]
+fn protection_is_not_lost() {
+    let good = "[modules]\npassword = yes\ndlna = yes\nhttps = yes\n[https]\nonly = да\n[password]\npassword = тайна\n[server]\nallow = 10.0.0.5\nlisten = 10.0.0.1\n\
+                [network]\nlisten = 10.8.0.2:50000\nproxy = socks5://я:секрет@10.0.0.9:1080\nproxy_mode = full\n[dlna]\nallow = 10.0.0.7\n";
+    let old = page(good);
+    let all = old.c.protected();
+    assert_eq!(all.len(), 9, "{all:?}");
+    assert_eq!(old.c.not_taken(&all.join(",")), None, "та же версия понимает всё");
+    for (from, to, name, then) in [
+        ("password = yes", "password = что-то", "[modules] password (строка 2 в torrserver.conf)", "allow"),
+        ("password = тайна", "passwort = тайна", "[password] password: такой строки она не знает", "пароля"),
+        ("allow = 10.0.0.5", "allow = сосед", "[server] allow", "домашнюю сеть"),
+        ("listen = 10.0.0.1\n", "listen = где-то\n", "[server] listen", "на всех адресах"),
+        ("listen = 10.8.0.2:50000", "listen = tun0", "[network] listen (строка 13", "VPN"),
+        ("proxy = socks5", "proxy = носок", "[network] proxy", "без прокси"),
+        ("proxy_mode = full", "proxy_mode = весь", "[network] proxy_mode", "трекеры"),
+        ("allow = 10.0.0.7", "allow = тв", "[dlna] allow", "DLNA"),
+        ("only = да", "only = только", "[https] only (строка 6", "обычный порт"),
+        ("proxy_mode = full", "", "[network] proxy_mode: такой строки", "трекеры"),
+    ] {
+        let bad = good.replacen(from, to, 1);
+        assert_ne!(bad, good);
+        let new = page(&bad);
+        let why = new.c.not_taken(&all.join(",")).unwrap();
+        assert!(why.starts_with(name) && why.contains(then) && why.matches("Без неё").count() == 1, "{why}");
+        assert!(!why.contains("тайна") && !why.contains("секрет"), "{why}");
+        // Опечатка была и до обновления: прежняя о строке не скажет, и мешать нечему.
+        let before = new.c.protected();
+        assert!(before.len() < 9 && new.c.not_taken(&before.join(",")).is_none(), "{before:?}");
+    }
+    // Две непонятые строки названы обе; имя, которого новая версия уже не знает, — тоже отказ.
+    let two = page("[network]\nlisten = tun0\n").c.not_taken("network.listen,server.allow").unwrap();
+    assert!(two.contains("[network] listen") && two.contains("[server] allow"), "{two}");
+    assert!(page("").c.not_taken("vpn.only").unwrap().contains("[vpn] only") && page("").c.not_taken("").is_none());
+    // Обычные значения и то, что сейчас ни на что не влияет, обновлению не мешают; второй такой же строки не считаем.
+    let usual = "[modules]\npassword = no\n[password]\npassword = x\n[server]\nallow = home\nlisten = all\n[network]\nlisten = all\nproxy =\nproxy_mode = full\n[dlna]\nallow = 10.0.0.7\n";
+    assert_eq!(page(usual).c.protected(), [""; 0]);
+    assert_eq!(page("[modules]\ndlna = yes\n[dlna]\nallow = 10.0.0.7\nallow = all\n").c.protected(), ["dlna.allow"]);
+    // HTTPS выключен или обычный порт и так открыт
+    for text in ["[https]\nonly = yes\n", "[modules]\nhttps = yes\n[https]\nonly = no\n"] {
+        assert_eq!(page(text).c.protected(), [""; 0]);
+    }
+    // Ключ запуска главнее файла.
+    let flags = [("server.allow", "10.0.0.6".to_string()), ("modules.password", "yes".into())];
+    let p = page_with(good, &flags, None).c.protected();
+    assert!(p.len() == 7 && !p.contains(&"server.allow") && !p.contains(&"modules.password"), "{p:?}");
+}
+
+/// После отказа строку правят под новую версию, а прежняя такую правку на ходу не принимает.
+#[test]
+fn edit_for_the_new_version() {
+    let good = "[network]\nlisten = 10.8.0.2:50000\n[modules]\ndlna = может\n[server]\nnames = nas\n";
+    let p = page(good);
+    let edit = |text: &[u8]| {
+        fs::write(p.dir.join(NAME), text).unwrap();
+        let _ = p.c.poll();
+        let (was, file) = (p.c.working(), Config::open(&p.dir, &[]).unwrap().0);
+        (file.edited(&was), was, file)
+    };
+    let (lines, was, _) = edit(good.as_bytes());
+    assert!(lines.is_none() && was.text.as_deref() == Some(good));
+    // новая запись, которой не понимает никто; о старой опечатке в dlna молчим
+    let (lines, was, file) = edit(good.replace("10.8.0.2:50000", "tun0").as_bytes());
+    assert_eq!((lines.as_deref(), was.text.as_deref()), (Some("2"), Some(good)), "сервер работает с прежним");
+    let told = file.bad_edit("2").unwrap();
+    assert!(told.contains("[network] listen") && !told.contains("dlna"), "{told}");
+    // ту же запись новая версия понимает, а других строк уже не знает: это не помеха
+    let new = page("[network]\nlisten = 10.8.0.3:50000\n[modules]\ndlna = может\n[server]\nимена = nas\n");
+    assert!(new.c.problems().len() == 2 && new.c.bad_edit("2").is_none());
+    // без «=», опечатка в имени, пропавший заголовок
+    for bad in [good.replace("listen = ", "listen "), good.replace("listen", "lisen"), good.replace("[network]\n", "[expert]\n")] {
+        let (lines, _, file) = edit(bad.as_bytes());
+        assert!(file.bad_edit(&lines.unwrap()).is_some(), "{bad}");
+    }
+    let moved = "[modules]\ndlna = может\nlisten = 10.8.0.2:50000\n[server]\nnames = nas\n";
+    let (lines, _, file) = edit(moved.as_bytes());
+    assert!(file.bad_edit(&lines.unwrap()).unwrap().contains("listen"));
+    // PowerShell сохранил в UTF-16
+    let wide: Vec<u8> = good.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let (lines, was, file) = edit(&wide);
+    assert!(was.text.as_deref() == Some(good) && file.bad_edit(&lines.unwrap()).unwrap().contains("UTF-8"));
+    // принятая правка: строку убрали сами
+    let (lines, was, _) = edit("[modules]\ndlna = может\n[server]\nnames = nas2\n".as_bytes());
+    assert!(lines.is_none() && was.text.unwrap().contains("nas2"));
+}
+
+/// Опечатка в разделе скачивания: обычные значения, а без понятной папки оно выключено.
+#[test]
+fn downloads_with_typos() {
+    let c = conf::Conf::parse("[download]\npath = films\nfree = много\nseed_ratio = -1\nseed_time = завтра\n");
+    let said: Vec<_> = c.problems.iter().map(|p| p.to_string()).collect();
+    assert_eq!(said.len(), 4, "{said:?}");
+    assert!(said[0].contains("[download] path") && said[0].ends_with("Скачивание выключено"), "{said:?}");
+    assert!(said[1].contains("1 GB") && said[2].ends_with(": 1") && said[3].contains("24 h"), "{said:?}");
+}
+
+/// Папку скачивания со страницы меняют и без пароля: так решил владелец. Файл журнала — по-прежнему нет.
+#[test]
+fn download_folder_from_the_page() {
+    let films = format!("{}films", std::path::absolute("/").unwrap().display());
+    let p = page("");
+    p.save(&[("download.path", &films), ("download.free", "5 GB"), ("download.seed_ratio", "no"), ("download.seed_time", "no")]);
+    assert_eq!(p.c.now().text("download.path"), films);
+    assert!(p.bad(&[("log.file", &films)]).contains_key("log.file"));
 }

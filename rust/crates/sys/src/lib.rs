@@ -21,8 +21,8 @@ pub mod log;
 pub mod net;
 mod program;
 pub mod tray;
-pub use files::{booted, create_dir, create_private, free, memory, only_owner, place, remove, same_owner, save, save_secret};
-pub use program::{calm, command, find_program, limit_memory};
+pub use files::{booted, create_dir, create_private, disk_size, free, memory, only_owner, place, remove, same_owner, save, save_secret};
+pub use program::{Seat, calm, command, find_program, hand_over, hidden, limit_memory, replace_program, seat};
 
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -45,6 +45,12 @@ pub fn send_file(s: &TcpStream, f: &File, at: u64, len: usize) -> io::Result<()>
 /// Пишет части подряд с указанного места одним обращением к диску, где система это умеет.
 pub fn write_at(f: &File, parts: &[io::IoSlice], at: u64) -> io::Result<()> {
     os::write_at(f, parts, at)
+}
+
+/// Файл, в который пишут не по порядку: пропуски места не занимают и нулями заранее не заполняются. В Linux все файлы
+/// такие; в Windows запись в конец пустого файла иначе ждала бы, пока система обнулит всё до него. Не вышло — не беда.
+pub fn sparse(f: &File) {
+    os::sparse(f);
 }
 
 /// Один ли это каталог или файл, даже если путей к нему два: в Docker папку подключают в несколько мест.

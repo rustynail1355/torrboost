@@ -1,9 +1,11 @@
 //! Разбор `torrserver.conf`. Ошибка в строке запуску не мешает: строка берёт своё обычное
-//! значение, остальные действуют. Исключения: ошибка в `until` и `then` выключает все правила
-//! скорости, ошибка в месте или папке кэша переносит его в память, 64 МБ.
+//! значение, остальные действуют. Исключение: ошибка в `until` и `then` выключает все правила
+//! скорости. Для пароля, адреса пиров и прокси
+//! исключений нет (решение владельца): защита, вписанная с ошибкой, не действует, и об этом сказано прямо.
 
 use crate::expr::{self, Unit, Value, Vars};
 use crate::keys::{GONE, KEYS, Val, find, module_keys, refuses, yes_no};
+use crate::lines::check;
 use crate::text::{cut_comment, head, one_space};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -42,8 +44,6 @@ pub struct Line {
     pub val: Val,
     /// В строке ошибка, `val` — обычное значение.
     pub bad: bool,
-    /// Только для `[network] listen`: адрес назвали, но с ошибкой. Качать со всех вместо него нельзя.
-    pub lost: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -56,20 +56,17 @@ pub struct Conf {
     pub modules: BTreeMap<String, bool>,
     pub module_sets: BTreeMap<String, BTreeMap<String, String>>,
     pub problems: Vec<Problem>,
-    /// Место кэша задано с ошибкой: размер подбирали под диск, в памяти столько занимать нельзя.
-    pub cache_lost: bool,
-    /// Строка раздела `[password]`, которая похожа на сам пароль, но не действует из-за ошибки.
-    pass_typo: Option<usize>,
-    /// Пароль сервера, вписанный не в `[password]`: номер строки.
-    pass_astray: Option<usize>,
+    /// Номер пропущенной строки, похожей на пароль или его включение.
+    pass_lost: Option<usize>,
     vars: Vars,
 }
 
-const NO_LISTEN: &str = "Запущенный с такой строкой, сервер качать не будет, чтобы не выйти в сеть мимо этого адреса. \
-     Исправьте её и перезапустите сервер";
-const ANY_LISTEN: &str = "Адреса здесь нет: запущенный с такой строкой, сервер качает на всех, порт — из строки port раздела [peers]";
 const SKIPPED: &str = "Строка пропущена";
-const FIRST: &str = "Действует первая строка";
+pub(crate) const FIRST: &str = "Действует первая строка";
+const NO_SWITCH: &str = "Действует обычное: пароль спрашивается, только если он задан";
+const NO_PASSWORD: &str =
+    "Строка не действует. Если пароль не задан в другом месте, сервер его не спрашивает и открыт всем, кого пускает allow";
+const NO_WORD: &str = "нужно yes или no";
 const NO_VAR: &str = "Переменная не создана";
 const RULES_OFF: &str = "Правила until и then выключены, качаем на полной скорости";
 
@@ -84,7 +81,7 @@ fn is_section(s: &str) -> bool {
 
 /// Заголовок раздела, в котором потеряна скобка или обе.
 pub(crate) fn broken_head(line: &str) -> bool {
-    // `listen [fd00::2]` — адрес, а не заголовок: пропустить его вместе с разделом значило бы качать мимо VPN.
+    // `listen [fd00::2]` — адрес, а не заголовок: остальные строки раздела действуют.
     let bare = !line.contains('=') && !is_listen(line) && (line.ends_with(']') || is_section(&line.to_lowercase()));
     head(line).is_none() && (line.starts_with('[') || bare)
 }
@@ -96,15 +93,10 @@ fn plain_name(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).map(same).collect()
 }
 
-/// Похоже на раздел `[modules]`.
-fn like_modules(line: &str) -> bool {
-    plain_name(line).contains("modul")
-}
-
 /// Похоже на раздел `[password]`.
 fn like_password(line: &str) -> bool {
     let name = plain_name(line);
-    !like_modules(line) && ["pas", "word", &plain_name("парол")].iter().any(|w| name.contains(w))
+    ["pas", "word", &plain_name("парол")].iter().any(|w| name.contains(w))
 }
 
 /// Строка, в которую вписали сам пароль: имя похоже, значение есть и это не отказ вроде `password: no`.
@@ -146,99 +138,50 @@ impl Default for Conf {
             modules: BTreeMap::new(),
             module_sets: BTreeMap::new(),
             problems: vec![],
-            cache_lost: false,
-            pass_typo: None,
-            pass_astray: None,
+            pass_lost: None,
             vars: Vars::new(),
         }
     }
 }
 
-pub(crate) fn is_listen(line: &str) -> bool {
+fn is_listen(line: &str) -> bool {
     line.split(|c: char| c.is_whitespace() || c == ':').next().is_some_and(|w| w.eq_ignore_ascii_case("listen"))
-}
-
-/// В строке `[network] listen` назван хоть какой-то адрес, пусть и с ошибкой. Пустая и `:50000` не называют никакого:
-/// защищать нечего, и качаем, как без строки.
-fn names_address(val: &str) -> bool {
-    !val.is_empty() && !val.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Conf {
     pub fn parse(text: &str) -> Conf {
         let mut c = Conf::default();
         let (mut section, mut known, mut rules_bad, mut seen) = (String::new(), true, false, HashSet::new());
-        let (mut told, mut last, mut password) = (0, (0, ""), false);
-        // Строки ниже, возможно, выключатели: раздел похож на [modules] или его ещё не было.
-        let mut switches = true;
-        // Заголовок [password] угадан по опечатке: чужие строки под ним могут быть из другого раздела.
-        let mut guessed = false;
         for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-            password |= c.shut(&section, guessed, &mut told, last);
             let (n, line) = (n + 1, cut_comment(line).trim());
-            last = (n, line);
             if line.is_empty() {
                 continue;
             }
             if let Some(name) = head(line) {
-                guessed = false;
-                switches = like_modules(&name);
                 known = is_section(&name);
-                if !known && like_password(&name) {
-                    // Иначе пароль записан, а сервер открыт всем.
-                    c.password_head(n, &name);
-                    (known, guessed, section) = (true, true, "password".into());
-                    told = c.problems.len();
-                    continue;
-                }
                 if !known {
-                    let shown = if name.contains([':', '=']) { String::new() } else { format!(" [{name}]") };
+                    // В скобках бывает и сам пароль: `[password: тайна]`.
+                    let shown = match name.contains([':', '=']) {
+                        _ if like_password(&name) => ", похоже на [password]".into(),
+                        true => String::new(),
+                        false => format!(" [{name}]"),
+                    };
                     c.problem(n, "", format!("неизвестный раздел{shown}"), "Раздел пропущен");
+                    c.skipped(n, "password", &name);
                 }
                 section = name;
                 continue;
             }
             if broken_head(line) {
-                // `[password` или `[password] password = тайна`; слово password в [modules] — выключатель, он ниже.
-                let (name, rest) = line.split_once(']').unwrap_or((line, ""));
-                if like_password(name) && (line.starts_with('[') || section != "modules" && !name.contains(':')) {
-                    c.password_head(n, name);
-                    if records_password(rest) {
-                        c.pass_typo.get_or_insert(n);
-                    } else {
-                        password |= c.lost(n, rest.trim(), false);
-                    }
-                    told = c.problems.len();
-                    (known, guessed, switches, section) = (true, true, false, "password".into());
-                    continue;
-                }
                 // Строки ниже — не из прежнего раздела, а чьи, сказать нельзя.
                 c.problem(n, "", "заголовок раздела пишется отдельной строкой в скобках: [имя]", "Раздел пропущен");
-                // «[modules] password = yes» или одно слово password в разделе [modules].
-                password |= match line.split_once(']') {
-                    Some((name, rest)) => c.lost(n, rest.trim(), like_modules(name)),
-                    None => !line.starts_with('[') && c.lost(n, line, section == "modules"),
-                };
-                // «[server] password = тайна» и «password: тайна]» в чужом разделе.
-                let rest = line.split_once(']').filter(|_| line.starts_with('[')).map_or(line, |(_, rest)| rest);
-                if (section != "password" || line.starts_with('[')) && astray_password(rest) {
-                    c.pass_astray.get_or_insert(n);
-                }
-                // «password: тайна]» — не заголовок.
-                if section == "password" && !line.starts_with('[') && records_password(line) {
-                    c.pass_typo.get_or_insert(n);
-                }
-                told = c.problems.len();
-                switches = like_modules(line);
-                (known, guessed, section) = (false, false, String::new());
+                // «[password] password = тайна» и «password: тайна]».
+                c.skipped(n, &section, line.split_once(']').filter(|_| line.starts_with('[')).map_or(line, |(_, rest)| rest.trim()));
+                (known, section) = (false, String::new());
                 continue;
             }
             if !known {
-                password |= c.lost(n, line, switches);
-                if astray_password(line) {
-                    c.pass_astray.get_or_insert(n);
-                }
-                told = c.problems.len();
+                c.skipped(n, "", line);
                 continue;
             }
             let (key, val) = line.split_once('=').unwrap_or(("", ""));
@@ -246,16 +189,16 @@ impl Conf {
             if section != "vars" {
                 key = key.to_lowercase(); // `Password = yes` и `Allow = …` не должны молча пропасть
             }
-            if key != "listen" && section == "network" && is_listen(line) {
-                c.listen_astray(n, line);
-                continue;
-            }
             if key.is_empty() {
-                c.problem(n, "", "нужна запись вида «имя = значение»", SKIPPED);
+                // `listen 10.8.0.2:50000` без знака «=»: о защите говорим и здесь.
+                let word = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or_default().to_lowercase();
+                c.problem(n, "", "нужна запись вида «имя = значение»", format!("{SKIPPED}{}", follows(&format!("{section}.{word}"))));
+                c.skipped(n, &section, line);
                 continue;
             }
             if section.is_empty() {
                 c.problem(n, "", "строка стоит до первого раздела", SKIPPED);
+                c.skipped(n, "", line);
                 continue;
             }
             let name = format!("{section}.{key}");
@@ -274,19 +217,13 @@ impl Conf {
                 _ => name.clone(),
             };
             if !seen.insert(name.clone()) {
-                let mut instead = FIRST;
-                // Первая строка пустая, а адрес назван здесь: ради него и не качаем.
-                if name == "network.listen"
-                    && names_address(val)
-                    && let Some(l) = find(&name).and_then(|i| c.set[i].as_mut()).filter(|l| l.bad)
-                {
-                    (l.lost, instead) = (true, NO_LISTEN);
-                }
-                c.problem(n, &shown, "задано второй раз", instead);
+                c.problem(n, &shown, "задано второй раз", FIRST);
+                c.skipped(n, &section, line);
                 continue;
             }
             if hidden {
                 c.problem(n, "", format!("в разделе [{section}] такой настройки нет"), SKIPPED);
+                c.skipped(n, &section, line);
                 continue;
             }
             c.lines.push((name.clone(), val.into()));
@@ -295,44 +232,44 @@ impl Conf {
                     // Ошибка повторяет значение, а это может быть пароль, вписанный не туда.
                     let e = if astray_password(line) { "значение не разобрать".into() } else { e };
                     c.problem(n, &shown, e, NO_VAR);
+                    c.skipped(n, "", line);
                 }
             } else if section == "modules" {
-                match (module_keys(&key), yes_no(val)) {
-                    (None, _) => c.problem(n, &name, "такого модуля нет", SKIPPED),
-                    // Сервер, который владелец считает закрытым, не должен открыться из-за опечатки в значении.
-                    (_, said) if key == "password" => {
-                        let on = !refuses(val);
-                        if on && said != Ok(true) {
-                            c.problem(n, &name, "нужно yes или no", "Считаем, что пароль включён");
-                        }
-                        c.modules.insert(key, on);
+                // `password = nikita85` начинается с n, но это не «нет», а ошибка.
+                let said = yes_no(val).and_then(|on| if key == "password" && !on && !refuses(val) { Err(NO_WORD.into()) } else { Ok(on) });
+                match (module_keys(&key), said) {
+                    (None, _) => {
+                        c.problem(n, &name, "такого модуля нет", SKIPPED);
+                        c.skipped(n, &section, line);
                     }
+                    (_, Err(e)) if key == "password" => c.problem(n, &name, e, NO_SWITCH),
                     // Не «как без этой строки»: модуль могли включить в приложении, а строкой хотели закрыть.
                     (Some(m), Err(e)) => {
-                        c.problem(
-                            n,
-                            &name,
-                            e,
-                            if m.default {
-                                "Модуль включён, как обычно"
-                            } else {
-                                "Модуль выключен, как обычно"
-                            },
-                        );
+                        let usual = if m.default {
+                            "Модуль включён, как обычно"
+                        } else {
+                            "Модуль выключен, как обычно"
+                        };
+                        c.problem(n, &name, e, usual);
                         c.modules.insert(key, m.default);
                     }
                     (_, Ok(on)) => drop(c.modules.insert(key, on)),
                 }
             } else if let Some(m) = module_keys(&section) {
-                if (section.as_str(), key.as_str()) == ("dlna", "allow")
-                    && let Err(e) = ts_allow::Allow::parse(unquote(val))
-                {
-                    c.problem(n, &name, e, "Модуль не запустится");
-                }
                 if m.keys.iter().any(|(k, _)| *k == key) {
-                    c.module_sets.entry(section.clone()).or_default().insert(key, unquote(val).into());
+                    let val = check(&name, unquote(val)).unwrap_or_else(|(e, usual, note)| {
+                        c.problem(
+                            n,
+                            &name,
+                            e,
+                            format!("Взято обычное значение: {}{note}", if usual.is_empty() { "не задано" } else { usual }),
+                        );
+                        usual.into()
+                    });
+                    c.module_sets.entry(section.clone()).or_default().insert(key, val);
                 } else {
                     c.problem(n, &name, "такой настройки нет", SKIPPED);
+                    c.skipped(n, &section, line);
                 }
             } else if section == "speed" && is_rule(&key) {
                 if let Err(e) = c.rule(&key, val) {
@@ -343,26 +280,25 @@ impl Conf {
                 c.core(n, &name, val);
             }
         }
-        password |= c.shut(&section, guessed, &mut told, last);
-        // Явный отказ в [modules] главнее, а он может стоять и ниже. Записанный как надо пароль — тоже.
         let given = c.module_sets.get("password").and_then(|l| l.get("password")).is_some_and(|p| !p.is_empty());
-        if let Some(n) = c.pass_typo
+        if let Some(n) = c.pass_lost
             && !given
             && !c.modules.contains_key("password")
         {
-            c.problem(n, "", "похоже на сам пароль, но строка написана с ошибкой", "Считаем, что пароль включён");
-            password = true;
+            c.problem(n, "", "похоже на строку о пароле, но она не на месте или написана с ошибкой", NO_PASSWORD);
         }
-        if let Some(n) = c.pass_astray
-            && !given
-            && !c.modules.contains_key("password")
+        // Сертификат и ключ — пара: без одного второй не годится.
+        if (c.has_problem("https.cert") || c.has_problem("https.key"))
+            && let Some(s) = c.module_sets.get_mut("https")
         {
-            let instead = "Считаем, что пароль включён, и никого не пускаем: перенесите строку в [password]";
-            c.problem(n, "", "похоже на пароль сервера, но строка не в разделе [password]", instead);
-            password = true;
+            s.remove("cert");
+            s.remove("key");
         }
-        if password {
-            c.modules.insert("password".into(), true);
+        // Без перевода на HTTPS она не работает, а верной её делала строка с ошибкой.
+        if c.has_problem("https.redirect")
+            && let Some(s) = c.module_sets.get_mut("https").filter(|s| s.get("redirect").is_none_or(|v| v != "yes"))
+        {
+            s.remove("http_media");
         }
         if !rules_bad && c.rules.last().is_some_and(|r| r.until != Until::Always) {
             c.problem(0, "speed.then", "после строк until нужна строка then", RULES_OFF);
@@ -374,73 +310,12 @@ impl Conf {
         c
     }
 
-    /// Ошибка в разделе, где сказано, кого пускать: может быть, это и есть список, просто с опечаткой в
-    /// имени. Модуль узнаёт о ней из строки `error` и не запускается, иначе он открылся бы всем.
-    /// `last` — номер и текст последней строки. Ответ — считать ли, что пароль включён.
-    fn shut(&mut self, section: &str, guessed: bool, told: &mut usize, last: (usize, &str)) -> bool {
-        let new = self.problems.get(*told).map(|p| (p.to_string(), [SKIPPED, FIRST, NO_VAR].contains(&p.instead.as_str())));
-        if let Some((e, _)) = &new
-            && module_keys(section).is_some_and(|m| m.keys.iter().any(|(k, _)| *k == "allow"))
-        {
-            self.module_sets.entry(section.into()).or_default().entry("error".into()).or_insert(e.clone());
+    /// Строка не действует. Если в ней пароль или его включение, скажем в конце отдельно: сервер, который
+    /// владелец считает закрытым, может оказаться открыт.
+    fn skipped(&mut self, n: usize, section: &str, line: &str) {
+        if astray_password(line) || section == "password" && records_password(line) {
+            self.pass_lost.get_or_insert(n);
         }
-        let skipped = new.is_some_and(|(_, skipped)| skipped);
-        if skipped && !["", "modules", "password"].contains(&section) && astray_password(last.1) {
-            // Повтор своей строки модуля, если такая появится, сюда не попадает: у неё есть хозяин.
-            let key = one_space(last.1.split_once('=').map_or("", |(k, _)| k)).to_lowercase();
-            if !module_keys(section).is_some_and(|m| m.keys.iter().any(|(k, _)| *k == key)) {
-                self.pass_astray.get_or_insert(last.0);
-            }
-        }
-        if skipped && section == "password" && records_password(last.1) {
-            self.pass_typo.get_or_insert(last.0);
-        }
-        let on = skipped && (section != "password" || guessed) && self.lost(last.0, last.1, section == "modules" || section.is_empty());
-        *told = self.problems.len();
-        on
-    }
-
-    /// Строка не действует: стоит не в своём разделе, повторяется или написана с ошибкой. Если она
-    /// включала пароль, он включён, а если говорила, кого пускать, dlna не запустится: иначе опечатка,
-    /// хотя бы и в заголовке раздела, открыла бы то, что хотели закрыть. `sure` — раздел `[modules]`: там
-    /// это точно выключатель, а в других местах может быть и сам пароль.
-    fn lost(&mut self, n: usize, line: &str, sure: bool) -> bool {
-        let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
-        let (key, val) = line.split_once(['=', ':']).or_else(|| line.split_once(char::is_whitespace)).unwrap_or((line, ""));
-        let key = plain_name(key.rsplit('.').next().unwrap_or(key));
-        let val = unquote(val.trim()).to_lowercase();
-        if key == "allow" {
-            let e = format!("строка {n}: allow стоит не в своём разделе, повторяется или написана с ошибкой");
-            self.module_sets.entry("dlna".into()).or_default().entry("error".into()).or_insert(e);
-        }
-        let yes = ["y", "yes", "on", "true", "да", "1", "вкл", "enable", "enabled"];
-        let on = ["pas", "auth", &plain_name("парол")].iter().any(|w| key.contains(w))
-            && if sure { !refuses(&val) } else { yes.contains(&val.as_str()) };
-        if on {
-            self.problem(n, "", "похоже на включение пароля, но строка не на месте или с ошибкой", "Считаем, что пароль включён");
-        }
-        on
-    }
-
-    /// Заголовок раздела `[password]` написан с ошибкой. В скобках может быть и сам пароль: его не показываем.
-    fn password_head(&mut self, n: usize, name: &str) {
-        self.problem(n, "", "ошибка в заголовке раздела, похоже на [password]", "Считаем разделом [password]");
-        if records_password(name) {
-            self.pass_typo.get_or_insert(n);
-        }
-    }
-
-    /// `listen 10.8.0.2:50000` без знака «=»: адрес задать хотели, и все адреса вместо него не годятся.
-    fn listen_astray(&mut self, n: usize, line: &str) {
-        let Some(i) = find("network.listen") else { return };
-        let l = self.set[i].get_or_insert(Line { text: String::new(), val: usual(i), bad: true, lost: false });
-        l.lost |= l.bad && names_address(line["listen".len()..].trim());
-        let instead = match (l.bad, l.lost) {
-            (false, _) => SKIPPED,
-            (_, true) => NO_LISTEN,
-            _ => ANY_LISTEN,
-        };
-        self.problem(n, "network.listen", "нужна запись вида «listen = 192.168.1.10:50000»", instead);
     }
 
     fn problem(&mut self, line: usize, name: &str, what: impl Into<String>, instead: impl Into<String>) {
@@ -458,25 +333,13 @@ impl Conf {
         let got =
             if val.is_empty() && !k.def.is_empty() { Err("значение не указано".into()) } else { k.parse(val, &self.vars) };
         let bad = got.is_err();
-        // Адрес могли назвать и выше, в строке без «=»: пустая его не отменяет.
-        let above = self.set[i].as_ref().is_some_and(|l| l.lost);
-        let lost = name == "network.listen" && bad && (above || names_address(val));
         let val_ok = got.unwrap_or_else(|e| {
             let mut instead = format!("Взято обычное значение: {}", if k.def.is_empty() { "не задано" } else { k.def });
-            if matches!(name, "cache.place" | "cache.path") {
-                self.cache_lost = true;
-                instead += ". Кэш будет в памяти, 64 MB";
-            }
-            if name.starts_with("network.proxy") {
-                instead += ". Пока здесь ошибка, а прокси задан, сервер не качает, чтобы не выйти в сеть мимо него";
-            }
-            if name == "network.listen" {
-                instead = if lost { NO_LISTEN } else { ANY_LISTEN }.into();
-            }
+            instead += follows(name);
             self.problem(n, name, e, instead);
             usual(i)
         });
-        self.set[i] = Some(Line { text: val.into(), val: val_ok, bad, lost });
+        self.set[i] = Some(Line { text: val.into(), val: val_ok, bad });
     }
 
     fn var(&mut self, key: &str, val: &str) -> Result<(), String> {
@@ -549,6 +412,19 @@ impl Conf {
 
     pub fn has_problem(&self, name: &str) -> bool {
         self.problems.iter().any(|p| p.name == name)
+    }
+}
+
+/// Что следует из того, что строка не действует.
+fn follows(name: &str) -> &'static str {
+    match name {
+        "cache.place" | "cache.path" => ". Кэш будет в памяти: размер — из строки size, но не больше 60 % всей памяти",
+        "network.listen" => ". Качаем на всех адресах: если здесь был адрес VPN, закачка идёт мимо него",
+        "network.proxy" => ". Качаем без прокси, напрямую",
+        "network.proxy_mode" => ". Через прокси идут только трекеры, пиры — напрямую",
+        "download.path" => ". Скачивание выключено",
+        "dlna.allow" => ". Раздачи увидят все, кого пускает сервер",
+        _ => "",
     }
 }
 

@@ -20,8 +20,29 @@ fn sample() {
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("sample.conf"), text).unwrap();
 }
 
+/// Откуда берётся новая версия и чьей подписи верить. Переменные — только для проверок на поддельном сервере
+/// выпусков: `release.sh` такую сборку не возьмёт.
+fn update() {
+    const KEYS: &str = "../../update-keys.txt";
+    println!("cargo:rerun-if-changed={KEYS}");
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
+    println!("cargo:rerun-if-env-changed=TS_UPDATE_SITE");
+    println!("cargo:rerun-if-env-changed=TS_UPDATE_KEYS");
+    let read = |f: &str| fs::read_to_string(f).unwrap_or_else(|e| panic!("{f}: {e}"));
+    let site = env::var("TS_UPDATE_SITE").unwrap_or_else(|_| {
+        let all = read("../../Cargo.toml");
+        let repo = all.lines().find_map(|l| l.strip_prefix("repository = \"")?.strip_suffix('"')).expect("в Cargo.toml нет repository");
+        format!("{repo}/releases")
+    });
+    let keys = env::var("TS_UPDATE_KEYS").unwrap_or_else(|_| read(KEYS));
+    let keys: Vec<&str> = keys.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).collect();
+    println!("cargo:rustc-env=UPDATE_SITE={site}");
+    println!("cargo:rustc-env=UPDATE_KEYS={}", keys.join(" "));
+}
+
 fn main() {
     sample();
+    update();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=torrserver.ico");
     println!("cargo:rerun-if-env-changed=TS_VERSION");

@@ -7,6 +7,7 @@ use crate::blocked::Blocked;
 use crate::cipher::Cipher;
 use crate::disk::{self, Old, Shared, lock};
 use crate::find::{Me, Net as Outside, Road, Trust};
+use crate::keep::Keep;
 use crate::list::List;
 use crate::lpd::{self, Lpd};
 use crate::memory::Memory;
@@ -18,17 +19,18 @@ use crate::pick::BLOCK;
 use crate::proxy::Proxy;
 use crate::rules::{SEC, now};
 use crate::search::{Helpers, Mail, Search};
-use crate::strain::Strain;
-use crate::swarm::{Swarm, erase};
+use crate::strain::{STOCK, Strain};
+use crate::swarm::{Before, Left, Swarm, erase};
 use crate::utp::{Act, Utp};
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
-use ts_contract::{Hash, Health, Peer as PeerInfo, Router, Settings, Trackers};
+use ts_contract::{Hash, Health, Origin, Peer as PeerInfo, Router, Settings, Trackers};
 use ts_sys::net::{BATCH, Event, Poll, Socket, Udp, accept};
 
 const UDP: u64 = u64::MAX;
@@ -71,12 +73,17 @@ pub enum Cmd {
         time: Duration,
         max: u64,
     },
+    /// Скачивать в обычные файлы.
+    Keep(Hash, Arc<Keep>),
+    Load(Hash, ts_contract::Load),
+    Recheck(Hash),
     Close {
         hash: Hash,
         erase: bool,
     },
     Configure(Box<Settings>),
     Peers(Hash, Sender<Vec<PeerInfo>>),
+    Trackers(Hash, Sender<Vec<ts_contract::Tracker>>),
     /// Порт, под которым нас видно снаружи.
     Outer(u16),
     /// Роутер спрашиваем заново: пока он не ответил, порт снаружи снова наш.
@@ -206,7 +213,13 @@ pub struct Net {
     list: List,
     lpd: Lpd,
     old: Vec<Old>,
+    /// Раздача закрыта, а диск ещё занят ею: дописывает или стирает. Откроют снова — новая его дождётся.
+    leaving: HashMap<Hash, JoinHandle<Option<Old>>>,
+    /// Просмотру сейчас ничего не нужно: можно скачивать в файлы.
+    idle: bool,
     tokens: f64,
+    /// То же по пределу скачивания в файлы.
+    load_tokens: f64,
     turn: usize, // чья очередь просить первой
     t_plan: u64,
     t_slow: u64,
@@ -345,7 +358,10 @@ impl Net {
             list: List::default(),
             lpd: Lpd::default(),
             old,
+            leaving: HashMap::new(),
+            idle: false,
             tokens: 0.0,
+            load_tokens: 0.0,
             turn: 0,
             t_plan: now,
             t_slow: 0,
@@ -376,13 +392,14 @@ impl Net {
     }
 
     fn renew(self, keep: bool, pause: u64, tune: fn(&mut Net)) -> Net {
-        let Net { w, udp, listen, cmds, swarms, outer, incoming, t_incoming, .. } = self;
+        let Net { w, udp, listen, cmds, swarms, outer, incoming, t_incoming, leaving, .. } = self;
         let keep: Vec<_> = swarms.into_iter().flatten().filter_map(|s| s.abandon(keep)).collect();
         let set = w.set.clone();
         std::thread::sleep(Duration::from_micros(pause)); // раздачи уже закрыты: плееры не ждут зря
         drop(w); // вместе со старой очередью событий: порты сейчас попадут в новую
         let mut net = Net::new(set, listen, udp, cmds).expect("новая очередь событий сети");
         (net.outer, net.told, net.incoming, net.t_incoming) = (outer, outer, incoming, t_incoming);
+        net.leaving = leaving; // папку, которую ещё стирают, раньше времени не открываем
         tune(&mut net);
         keep.into_iter().for_each(|(tor, sh, peers)| net.add(tor, sh, peers));
         net
@@ -418,7 +435,7 @@ impl Net {
         let (mut events, mut big) = (vec![], vec![0u8; 256 << 10]);
         loop {
             let start = now();
-            let busy = self.swarms.iter().flatten().any(|s| s.busy() || s.giving() || s.search.hot > start);
+            let busy = self.swarms.iter().flatten().any(|s| s.busy() || s.loading() || s.giving() || s.search.hot > start);
             let nap = if busy { 5 } else { 50 };
             self.w.poll.wait(&mut events, nap);
             let last = std::mem::replace(&mut self.w.now, now());
@@ -460,11 +477,13 @@ impl Net {
     }
 
     fn stop(mut self) {
-        let mut dirs = vec![];
+        let (mut dirs, mut left) = (vec![], vec![]);
         for s in self.swarms.drain(..).flatten() {
             dirs.extend(s.cx.sh.dir.clone());
-            s.close(&mut self.w);
+            left.push(s.close(&mut self.w));
         }
+        left.into_iter().for_each(Left::finish);
+        self.leaving.drain().for_each(|(_, t)| drop(t.join()));
         self.w.utp.flush(&mut self.udp, self.w.now);
         if let Some(p) = &self.w.set.peers_file {
             self.w.mem.finish(p, &self.w.nodes);
@@ -539,12 +558,19 @@ impl Net {
                 let now = self.w.now;
                 let _ = tx.send(self.find(h).and_then(|s| s.careful(|s| s.list_peers(now))).unwrap_or_default());
             }
+            Cmd::Trackers(h, tx) => {
+                let now = self.w.now;
+                let _ = tx.send(self.find(h).map(|s| s.search.show(now)).unwrap_or_default());
+            }
             Cmd::Test { hash, time, max } => {
                 let till = self.w.now + time.as_micros() as u64;
                 if let Some(s) = self.find(hash) {
                     s.careful(|s| s.test(till, max));
                 }
             }
+            Cmd::Keep(h, k) => drop(self.find(h).and_then(|s| s.careful(|s| s.keep(k)))),
+            Cmd::Load(h, how) => drop(self.find(h).and_then(|s| s.careful(|s| s.load(how)))),
+            Cmd::Recheck(h) => drop(self.find(h).and_then(|s| s.careful(|s| s.recheck()))),
             Cmd::More { hash, trackers, peers, info } => {
                 let list = self.trackers(&trackers);
                 let (now, repeat) = (self.w.now, self.w.set.tuning.repeat_after.as_millis() as u64);
@@ -571,7 +597,7 @@ impl Net {
                     && let Some(d) = self.w.set.cache_dir.as_ref().map(|d| d.join(hash.to_string()))
                 {
                     self.old.swap_remove(i);
-                    self.leave(d, hash, wipe);
+                    self.aside(hash, None, Some(d), wipe);
                 }
             }
         }
@@ -579,22 +605,53 @@ impl Net {
     }
 
     fn shut(&mut self, s: Swarm, wipe: Option<bool>) {
-        let (dir, hash) = (s.cx.sh.dir.clone(), s.tor.hash);
-        s.close(&mut self.w);
-        if let Some(dir) = dir {
-            self.leave(dir, hash, wipe);
+        let (dir, hash, (size, used)) = (s.cx.sh.dir.clone(), s.tor.hash, s.weight(crate::rules::unix()));
+        let left = s.close(&mut self.w);
+        if dir.is_some() && wipe.is_none() {
+            self.old.push(Old { hash: hash.0, size, used });
+        }
+        self.aside(hash, Some(left), dir, wipe);
+    }
+
+    /// Дождаться диска закрытой раздачи и стереть её папку (`true` — всю, `false` — только скачанное нами). В стороне:
+    /// уснувший диск отвечает секундами, а остальные раздачи в это время смотрят. Ответ — что в папке осталось.
+    fn aside(&mut self, hash: Hash, left: Option<Left>, dir: Option<std::path::PathBuf>, wipe: Option<bool>) {
+        let before = self.leaving.remove(&hash);
+        let work = move || {
+            if let Some(t) = before {
+                let _ = t.join();
+            }
+            if let Some(l) = left {
+                l.finish();
+            }
+            let dir = dir?;
+            if let Some(all) = wipe {
+                clear(dir.clone(), all);
+            }
+            // Стирали всё, а что-то осталось — не стёрлось: пробовать снова и снова незачем.
+            if wipe == Some(true) { None } else { disk::leftover(&dir, hash.0) }
+        };
+        // Поток не запустился — работа остаётся у нас: лучше подождать, чем не стереть.
+        let work = Arc::new(Mutex::new(Some(work)));
+        let same = work.clone();
+        let run = move || {
+            let f = lock(&same).take();
+            f.and_then(|f| f())
+        };
+        match std::thread::Builder::new().name("leave".into()).stack_size(256 << 10).spawn(run) {
+            Ok(t) => drop(self.leaving.insert(hash, t)),
+            Err(_) => {
+                let f = lock(&work).take();
+                let rest = f.and_then(|f| f());
+                self.settle(hash, rest);
+            }
         }
     }
 
-    /// Папка закрытой раздачи: стереть (`true` — всю, `false` — только скачанное нами), а что осталось, считать
-    /// дальше как занятое место.
-    fn leave(&mut self, dir: std::path::PathBuf, hash: Hash, wipe: Option<bool>) {
-        if let Some(all) = wipe {
-            clear(dir.clone(), all);
-        }
-        if wipe != Some(true) {
-            self.old.extend(disk::leftover(&dir, hash.0));
-        }
+    /// Диск закрытой раздачи закончил: теперь её вес известен точно.
+    fn settle(&mut self, hash: Hash, rest: Option<Old>) {
+        self.old.retain(|o| o.hash != hash.0);
+        self.old.extend(rest);
     }
 
     fn trackers(&self, own: &[String]) -> Vec<String> {
@@ -630,19 +687,20 @@ impl Net {
     }
 
     fn open(&mut self, tor: Arc<Tor>, sh: Arc<Shared>, peers: Vec<SocketAddr>) {
-        self.old.retain(|o| o.hash != tor.hash.0);
+        let size = self.old.extract_if(.., |o| o.hash == tor.hash.0).map(|o| o.size).sum();
+        let before = Before { thread: self.leaving.remove(&tor.hash).map(crate::swarm::after), size };
         let slot = self.swarms.iter().position(|s| s.is_none()).unwrap_or(self.swarms.len());
         if slot == self.swarms.len() {
             self.swarms.push(None);
         }
         let me = self.me(tor.hash.0);
         let list = self.trackers(&lock(&tor.trackers));
-        let mut s = Swarm::new(tor, sh, slot, me, peers, &self.w);
+        let mut s = Swarm::new(tor, sh, slot, me, peers, before, &self.w);
         s.search.ask(&list, Trust::Torrent);
         s.search.own(&lock(&s.tor.trackers));
         s.search.ask(&self.list.get(&self.w.set), Trust::List);
         if !s.cx.sh.private {
-            s.dialer.add(self.lpd.known(&s.cx.ih, self.w.now));
+            s.dialer.add_from(Origin::Lpd, self.lpd.known(&s.cx.ih, self.w.now));
         }
         self.swarms[slot] = Some(s);
         self.lpd.hurry(self.w.now);
@@ -702,7 +760,7 @@ impl Net {
         for (from, hashes) in self.lpd.hear(id, self.w.now) {
             each(&mut self.swarms, |s| {
                 if hashes.contains(&s.cx.ih) && !s.cx.sh.private {
-                    s.dialer.add([from]);
+                    s.dialer.add_from(Origin::Lpd, [from]);
                 }
             });
         }
@@ -844,6 +902,7 @@ impl Net {
             let (free, now) = (pace::free(), self.w.now);
             each(&mut self.swarms, |s| s.no_pace(&free, now));
             self.ease();
+            self.load_freely();
             self.w.limit = top;
             return;
         };
@@ -851,7 +910,17 @@ impl Net {
         // Никто не смотрит — раздача может только открываться.
         each(&mut self.swarms, |s| s.speed = s.pace(c, now).unwrap_or_else(|| pace::first(c)));
         self.ease();
+        self.load_freely();
         self.w.limit = top;
+    }
+
+    /// Правила скорости — для просмотра. У скачивания предел только общий.
+    fn load_freely(&mut self) {
+        each(&mut self.swarms, |s| {
+            if s.filling && s.loading() {
+                s.speed = f64::INFINITY
+            }
+        });
     }
 
     /// Устройство не успевает: скорость не выше нескольких битрейтов.
@@ -885,6 +954,13 @@ impl Net {
         let mut need = vec![];
         each(&mut self.swarms, |s| s.see_places(&mut need));
         self.w.watched = whole(&self.swarms).any(|s| s.has_players());
+        // Начинаем при полном запасе, а останавливаемся, когда его осталась половина: иначе метались бы на границе.
+        let enough = if self.idle { STOCK / 2.0 } else { STOCK };
+        self.idle = !self.w.strain.on() && whole(&self.swarms).all(|s| s.content(enough));
+        each(&mut self.swarms, |s| s.allow_loading(self.idle));
+        // Место под начало следующей серии — из доли того, кто смотрит, и малой её части.
+        let base = level(self.w.set.cache_size, need.clone());
+        each(&mut self.swarms, |s| need.extend(s.see_next(base, self.w.set.next_episode)));
         let share = level(self.w.set.cache_size, need);
         each(&mut self.swarms, |s| s.cut_preloads(share));
         self.w.resized |= share != self.w.share;
@@ -938,6 +1014,8 @@ impl Net {
                 back += own;
             }
             self.tokens = more(self.tokens, back, down);
+            let load = self.w.set.load_limit;
+            self.load_tokens = if load == 0 { NO_LIMIT } else { more(self.load_tokens, 0.0, load as f64) };
             let again = std::mem::take(&mut self.w.utp.resent) as f64;
             self.w.up_room = (self.w.up_room + dt * up - again).min((up / 5.0).max(1.0));
             self.w.utp.frugal = self.w.up_room <= 0.0;
@@ -950,7 +1028,10 @@ impl Net {
                     // Проверка скорости идёт мимо общего предела.
                     let own = if s.testing() { NO_LIMIT } else { s.tokens.min(self.tokens) };
                     let mut left = own;
+                    s.cx.pick.far_left = self.load_tokens.max(0.0) as usize;
+                    let had = s.cx.pick.far_left;
                     s.careful(|s| s.request(&mut left, &self.w));
+                    self.load_tokens -= (had - s.cx.pick.far_left) as f64;
                     if !s.testing() {
                         s.tokens -= own - left;
                         self.tokens -= own - left;
@@ -976,6 +1057,9 @@ impl Net {
                     self.dead(i as u64);
                 }
             }
+            for (hash, t) in self.leaving.extract_if(|_, t| t.is_finished()).collect::<Vec<_>>() {
+                self.settle(hash, t.join().unwrap_or_default());
+            }
             each(&mut self.swarms, |s| s.slow(&mut self.w));
             if now - self.t_save >= 60 * SEC || lock(&self.w.nodes).hurry() {
                 self.t_save = now;
@@ -993,14 +1077,16 @@ impl Net {
         let total = held + self.old.iter().map(|o| o.size).sum::<u64>();
         let tight = self.swarms.iter().flatten().any(|s| self.w.now < s.squeeze);
         let cap = if tight { self.w.set.cache_size.min(total / 10 * 9) } else { self.w.set.cache_size };
-        let mut over = total.saturating_sub(cap);
+        // Что лежит в раздаче, пока её читает диск, неизвестно: вытеснять в ней нечего, а соседи за неё не платят.
+        let unread: u64 = whole(&self.swarms).filter(|s| s.reading).map(|s| s.held()).sum();
+        let mut over = total.saturating_sub(cap).saturating_sub(unread);
         while over > 0
             && let Some(i) = (0..self.old.len()).min_by_key(|&i| self.old[i].used)
         {
             let o = self.old.swap_remove(i);
             over = over.saturating_sub(o.size);
-            if let Some(d) = &self.w.set.cache_dir {
-                clear(d.join(Hash(o.hash).to_string()), true);
+            if let Some(d) = self.w.set.cache_dir.as_ref().map(|d| d.join(Hash(o.hash).to_string())) {
+                self.aside(Hash(o.hash), None, Some(d), Some(true));
             }
         }
         for watched in [false, true] {

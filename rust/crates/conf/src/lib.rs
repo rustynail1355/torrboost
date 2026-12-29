@@ -6,9 +6,11 @@
 mod conf;
 mod expr;
 mod keys;
+mod lines;
 mod modules;
 mod old;
 mod others;
+mod protect;
 mod save;
 mod secrets;
 mod text;
@@ -17,11 +19,15 @@ mod values;
 mod web;
 
 #[cfg(test)]
+mod manual;
+#[cfg(test)]
 mod tests;
 
 pub use conf::{Conf, Problem};
 pub use keys::{Apply, yes_no};
+pub use lines::site;
 pub use modules::{ModuleItem, ModuleSet};
+pub use protect::Working;
 pub use save::{Change, Refused, SaveError, Scope, UndoLine, forget_good, reset_files, restore_good};
 pub use values::Values;
 pub use web::Item;
@@ -172,10 +178,14 @@ impl Config {
                     .into(),
             );
         }
+        let on_disk = disk.line("cache.place").is_some_and(|l| !l.bad && l.text.trim().eq_ignore_ascii_case("disk"));
+        if on_disk && !disk.has_problem("cache.path") && now.engine().cache_dir.is_none() {
+            notes.push("Кэш будет в памяти: в разделе [cache] стоит place = disk, а папка path не указана".into());
+        }
         // Говорим, если размер кэша получился не тот, что просили.
         let asked = disk.line("cache.size").map_or(old::num(&base, "CacheSize") as f64, |l| if let Val::Num(v) = l.val { v } else { 0. });
-        if now.num("cache.size") < asked && !disk.cache_lost {
-            notes.push(format!("Кэш уменьшен до {} МБ: в памяти он не займёт больше 80 % её объёма", now.num("cache.size") as u64 >> 20));
+        if now.num("cache.size") < asked {
+            notes.push(format!("Кэш уменьшен до {} МБ: в памяти он не займёт больше 60 % её объёма", now.num("cache.size") as u64 >> 20));
         }
         let state = State {
             base,

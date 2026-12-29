@@ -92,6 +92,11 @@ impl Config {
 mod tests {
     use super::*;
 
+    /// Полный путь в Windows начинается с диска.
+    fn root() -> String {
+        std::path::absolute("/").unwrap().display().to_string()
+    }
+
     #[test]
     fn secrets_stay_inside() {
         let dir = std::env::temp_dir().join(format!("ts-conf-modules-{}", std::process::id()));
@@ -126,32 +131,37 @@ mod tests {
     /// Папку для `/files` называет только файл: со страницы её можно убрать, но не выбрать.
     #[test]
     fn folder_only_from_file() {
+        let root = root();
         let dir = std::env::temp_dir().join(format!("ts-conf-folder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(crate::NAME), "[msx]\nfolder = /video\n").unwrap();
+        std::fs::write(dir.join(crate::NAME), format!("[msx]\nfolder = {root}video\n")).unwrap();
         let c = Config::open(&dir, &[]).unwrap().0;
         let set =
             |v: &str| c.prepare_modules(&BTreeMap::from([("msx".to_string(), BTreeMap::from([("folder".to_string(), v.to_string())]))]));
-        assert!(set("/").is_err() && set("/video/..").is_err() && set("/video").is_ok());
+        assert!(set("/").is_err() && set(&format!("{root}video/..")).is_err() && set(&format!("{root}video")).is_ok());
         c.commit(set("").unwrap()).unwrap();
         assert!(c.now().module_set("msx").get("folder").is_none_or(|v| v.is_empty()));
-        assert!(set("/video").is_err());
+        assert!(set(&format!("{root}video")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn launch_keys_and_folders() {
+        let root = root();
         let dir = std::env::temp_dir().join(format!("ts-conf-modflags-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(crate::NAME), "[modules]\nwebdav = no\n[fuse]\npath = /a\n").unwrap();
+        std::fs::write(dir.join(crate::NAME), format!("[modules]\nwebdav = no\n[fuse]\npath = {root}a\n")).unwrap();
         let set = |s: &str, k: &str, v: &str| BTreeMap::from([(s.to_string(), BTreeMap::from([(k.to_string(), v.to_string())]))]);
         let c = Config::open(&dir, &[]).unwrap().0;
         // папку выбирает файл, а не страница; прежнее значение страница вернуть может
         assert!(c.prepare_modules(&set("fuse", "path", "/b")).is_err() && c.prepare_modules(&set("fuse", "path", "")).is_err());
         assert!(c.prepare_modules(&set("watch_folder", "path", "/b")).is_err());
-        assert!(c.prepare_modules(&set("fuse", "path", "/a")).is_ok() && c.prepare_modules(&set("modules", "fuse", "yes")).is_ok());
+        assert!(
+            c.prepare_modules(&set("fuse", "path", &format!("{root}a"))).is_ok()
+                && c.prepare_modules(&set("modules", "fuse", "yes")).is_ok()
+        );
 
         let flags = [("modules.webdav", "yes".to_string()), ("fuse.path", " /c ".into()), ("modules.fuse", "yes".into())];
         let c = Config::open(&dir, &flags).unwrap().0;

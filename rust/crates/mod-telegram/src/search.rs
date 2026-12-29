@@ -184,7 +184,7 @@ pub fn command(t: &Talk, name: &str, args: &[&str]) -> Done {
     }
     if found.is_empty() {
         let text = match trouble {
-            Some(e) => fill(t.tr("settings_error"), &[&escape(&t.bot.api.plain(&e))]),
+            Some(e) => fill(t.tr("settings_error"), &[&escape(&t.why(&e))]),
             None => fill(t.tr("search_not_found"), &[&escape(&cut(&query, TITLE)), source]),
         };
         return t.edit(id, &text, vec![]);

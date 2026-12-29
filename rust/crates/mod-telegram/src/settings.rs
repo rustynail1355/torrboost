@@ -368,7 +368,7 @@ pub fn button(t: &Talk, args: &[&str]) -> Done {
     let r = pressed(t, args);
     match r {
         Ok(note) => t.pop(note),
-        Err(e) => t.pop(&cut(&fill(t.tr("settings_error"), &[&t.bot.api.plain(&e)]), 200)),
+        Err(e) => t.pop(&cut(&fill(t.tr("settings_error"), &[&t.why(&e)]), 200)),
     }
     Ok(())
 }
@@ -480,7 +480,7 @@ pub fn input(t: &Talk, what: &str, value: &str, message: i64) -> Done {
     }
     match apply(t, what, value) {
         Ok(text) => t.send(&text),
-        Err(e) => t.send(&fill(t.tr("settings_input_error"), &[&escape(&t.bot.api.plain(&e))])),
+        Err(e) => t.send(&fill(t.tr("settings_input_error"), &[&escape(&t.why(&e))])),
     }
 }
 
@@ -542,7 +542,7 @@ fn torznab_test(t: &Talk, value: &str) -> Result<String, String> {
     let why = r["error"].as_str().unwrap_or_default();
     Ok(match r["success"] == true {
         true => t.tr("settings_torznab_test_ok").into(),
-        false => fill(t.tr("settings_torznab_test_fail"), &[&escape(&t.bot.api.plain(why))]),
+        false => fill(t.tr("settings_torznab_test_fail"), &[&escape(&t.why(why))]),
     })
 }
 
@@ -587,7 +587,7 @@ pub fn preset_button(t: &Talk, yes: bool, id: &str) -> Done {
     match r {
         Err(e) => t.fail(&e),
         Ok(()) if pairs == "default" => t.send(t.tr("settings_reset_done")),
-        Ok(()) => t.send(&format!("{}{}", t.tr("preset_applied"), escape(&pairs))),
+        Ok(()) => t.send(&fill(t.tr("preset_applied"), &[escape(&pairs)])),
     }
 }
 

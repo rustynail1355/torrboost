@@ -39,10 +39,18 @@ if [ -z "$try" ]; then
   ! grep -rn -- "$num-dev" docker/image || die "в описании образа осталась рабочая метка"
 else num="$num-dev+${commit:0:8}"; fi
 short=${num%%+*}
+# Закрытый ключ подписи — вне копии кода, как у приложения для Android. Открытый вшит в программу.
+key=${UPDATE_KEY:-$HOME/.config/torrserver-boost-update/key.pem}
+public=$(openssl pkey -in "$key" -pubout -outform DER 2>/dev/null | tail -c 32 | od -An -v -tx1 | tr -d ' \n') || true
+keys=$(sed 's/#.*//' update-keys.txt | xargs)
+[ "$key" = - ] || [ -n "$public" ] || die "нет ключа подписи выпуска: $key"
+[ "$key" = - ] || grep -qx "$public" update-keys.txt || die "ключ $key не из update-keys.txt: серверы такую подпись не примут"
 for f in linux-amd64 linux-arm64 linux-armv7 windows-amd64.exe android-arm64; do
   [ -f "out/torrserver-$f" ] || die "нет out/torrserver-$f: сначала ./build.sh"
   # Номер вшит в программу. Чистый номер есть и в рабочей сборке, поэтому ищем и «-dev».
   grep -aqF "$num" "out/torrserver-$f" || die "out/torrserver-$f собрана не из $num"
+  # Сборка для проверок ходит за новой версией на поддельный сервер.
+  grep -aqF "$repo/releases" "out/torrserver-$f" && grep -aqF "$keys" "out/torrserver-$f" || die "out/torrserver-$f собрана для проверок: в ней другой адрес выпусков или ключ"
   [ -n "$try" ] || ! grep -aqF "$num-dev" "out/torrserver-$f" || die "out/torrserver-$f — рабочая сборка, соберите заново с метки"
 done
 for img in torrserver-boost torrserver-boost-mini; do for arch in amd64 arm64; do
@@ -65,6 +73,8 @@ for f in linux-amd64 linux-arm64 linux-armv7 windows-amd64 android-arm64; do
   cp "out/torrserver-$f$ext" "$dir/torrserver$ext"
   cp ../LICENSE out/licenses/THIRD-PARTY.txt out/licenses/SOURCE.txt torrserver.conf.example "$dir/"
   [[ $f != linux* ]] || cp -p linux/install.sh "$dir/"
+  # Инструкция и указатель для ИИ-помощника, которому дали эту папку.
+  cp docs/manual.md docs/manual.ru.md "$dir/"; cp docs/llms.txt "$dir/AGENTS.md"
   # Рядом с программой папки rust нет: образец настроек лежит тут же, остальное — в репозитории.
   for r in README.md README.ru.md; do
     sed -e 's#\[rust/torrserver\.conf\.example\](rust/#[torrserver.conf.example](#' -e "s#](rust/#](${repo:-https://example.invalid}/blob/v${num%%-*}/rust/#g" "../$r" > "$dir/$r"
@@ -79,11 +89,19 @@ cp "$apk" "$OUT/torrserver-boost-mini-$short-android.apk"
 cp linux/install.sh "$OUT/"
 # Исходники сервера без замороженного форка на Go и порядков стенда. VERSION заменяет git: из архива собирается та же версия.
 git -C .. archive --prefix="torrserver-boost-$short/" --add-virtual-file="torrserver-boost-$short/rust/VERSION:$num $commit" \
-  -o "$PWD/$OUT/torrserver-boost-$short-source.tar.gz" HEAD -- LICENSE README.md README.ru.md .gitignore .github rust ':!rust/STAND.md'
+  -o "$PWD/$OUT/torrserver-boost-$short-source.tar.gz" HEAD -- LICENSE AGENTS.md README.md README.ru.md .gitignore .github rust ':!rust/STAND.md'
 # Библиотеки Rust, вшитые в программу: crates.io может быть недоступен.
 docker run --rm --init -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/.cargo-home -v "$PWD":/src -w /src torrserver-boost-build \
   sh -c 'rm -rf out/vendor && cargo vendor -q --locked --versioned-dirs out/vendor >/dev/null && tar -C out --owner=0 --group=0 -czf out/release/sources/rust-libraries.tar.gz vendor && rm -rf out/vendor'
 [ -n "$try" ] || sources
 # На странице выпуска папок нет, поэтому и в списке имена без папки.
 (cd "$OUT" && { sums() { find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs -d '\n' sha256sum; }; sums; cd sources && sums; } > SHA256SUMS)
+# Подпись списка сумм: по ней сервер узнаёт наш выпуск, прежде чем обновить себя.
+if [ "$key" = - ]; then
+  echo "SHA256SUMS не подписан: подпишите запасным ключом, docs/update.md"
+else
+  openssl pkeyutl -sign -rawin -inkey "$key" -in "$OUT/SHA256SUMS" | od -An -v -tx1 | tr -d ' \n' > "$OUT/SHA256SUMS.sig"
+  [ "$(wc -c < "$OUT/SHA256SUMS.sig")" = 128 ] || die "подпись не вышла"
+  echo >> "$OUT/SHA256SUMS.sig"
+fi
 du -h "$OUT"/*.* "$OUT"/sources/* | sort -k2

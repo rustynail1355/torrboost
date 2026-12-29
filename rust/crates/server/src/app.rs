@@ -2,11 +2,12 @@
 
 pub use crate::Exit;
 use crate::ask::Inside;
+use crate::downloads::{self, Downloads};
 use crate::gate::Gate;
 use crate::guard::{Guard, cors, preflight};
 use crate::home::Home;
 use crate::library::{Card, Library};
-use crate::{cache, check, guard, links, m3u, pages, sites, state, stranger, stream, upload, version, viewed, zeros};
+use crate::{cache, check, guard, links, m3u, pages, sites, state, stranger, stream, update, upload, version, viewed, zeros};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ pub struct App {
     /// Сервер, каким его видят модули.
     core: Arc<Inside>,
     pub mods: Manager,
+    pub downloads: Arc<Downloads>,
     pub conf: Arc<Config>,
     /// Отметки «просмотрено». Ведутся, только пока включён модуль `viewed`.
     pub viewed: Viewed,
@@ -104,6 +106,7 @@ impl App {
     pub fn new(engine: Option<Arc<dyn Engine>>, conf: Config, guard: Guard, dir: &Path, own_port: u16, exit: Sender<Exit>) -> Arc<App> {
         let conf = Arc::new(conf);
         let lib = Arc::new(Library::new(engine, conf.clone(), dir, own_port));
+        let downloads = Downloads::new(lib.clone(), conf.clone(), &dir.join("downloads"));
         let home = Arc::new(Home::new(guard, Gate::new(&conf, dir), conf.clone(), own_port));
         let mods = Manager::new(ts_modules::ALL);
         let (viewed, notes) = Viewed::open(&dir.join("viewed.json"), conf.now().yes("server.read_only"));
@@ -111,6 +114,7 @@ impl App {
         Arc::new_cyclic(|me| App {
             core: Arc::new(Inside { lib: lib.clone(), app: me.clone(), busy: Arc::default() }),
             lib,
+            downloads,
             viewed,
             mods,
             conf,
@@ -210,7 +214,13 @@ impl App {
                 }
             }
         };
+        self.downloads.start()?;
         std::thread::Builder::new().name("idle".into()).stack_size(256 << 10).spawn(watch).map(drop)
+    }
+
+    /// Для потока, который не должен держать остановленный сервер.
+    pub(crate) fn weak(&self) -> std::sync::Weak<App> {
+        self.core.app.clone()
     }
 
     /// Открывать ли обычный порт.
@@ -257,8 +267,11 @@ impl App {
             ("POST", "/restart") => self.restart(r).unwrap_or_else(|e| e),
             ("GET" | "POST", "/modules") => self.modules(r).unwrap_or_else(|e| e),
             ("POST", "/password") => self.first_password(r).unwrap_or_else(|e| e),
+            ("GET" | "HEAD", p) if ts_modules::is_manual(p) => ts_modules::manual(r).unwrap_or_else(nothing),
             ("GET", "/state") => state::state(self, r),
             ("POST", "/speed") => state::speed(self, r).unwrap_or_else(|e| e),
+            ("GET" | "POST", "/update") => update::update(self, r).unwrap_or_else(|e| e),
+            ("GET" | "POST", "/downloads") => downloads::handle(self, r).unwrap_or_else(|e| e),
             ("POST", "/check") => check::check(self, r).unwrap_or_else(|e| e),
             ("GET" | "HEAD", p) if p.starts_with("/play/") => stream::play(self, r),
             ("GET", p) if p == "/playlist" || p.starts_with("/playlist/") => m3u::one(self, r),
@@ -493,7 +506,8 @@ impl Handler for App {
 
     fn handle(&self, r: &mut Request) -> Response {
         let note = crate::requests::Note::new(r);
-        let resp = self.answer(r);
+        let lang = crate::say::lang(r);
+        let resp = crate::say::translate(lang, self.answer(r));
         note.write(r, resp.code);
         resp
     }
@@ -528,6 +542,13 @@ mod tests {
         let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
         assert!(app.lib.engine().unwrap().add(ts_engine::link(magnet, None).unwrap()).is_err());
         assert!(app.all_problems().is_empty());
+        // кэш больше самого диска — не ошибка, но сказать о ней надо
+        let mut set = ts_contract::Settings { cache_dir: Some(std::env::temp_dir()), ..Default::default() };
+        assert_eq!(crate::settings::over_disk(&set), None);
+        set.cache_size = 1 << 60;
+        assert!(crate::settings::over_disk(&set).unwrap().contains("весь диск"));
+        set.cache_dir = None;
+        assert_eq!(crate::settings::over_disk(&set), None);
         app.no_engine.set("ОШИБКА: адреса нет").unwrap();
         assert_eq!(app.all_problems(), ["адреса нет"]);
         drop(app);
@@ -679,6 +700,8 @@ mod tests {
             "/state",
             "/speed",
             "/check",
+            "/update",
+            "/downloads",
             "/playlistall/all.m3u",
             "/download/1",
             "/torrent/upload",
@@ -739,6 +762,10 @@ mod tests {
             assert_eq!(s.code("POST", "/torrents", h, r#"{"action":"list"}"#), 401, "{h}");
         }
         assert_eq!(s.code("GET", "/echo", "", ""), 200);
+        // Инструкция открыта всем: забывшему пароль она нужнее всего, а о самом сервере в ней ничего нет.
+        for p in ["/manual.md", "/manual.ru.md", "/llms.txt"] {
+            assert_eq!((s.code("GET", p, "", ""), s.code("HEAD", p, "", ""), s.code("POST", p, "", "")), (200, 200, 401), "{p}");
+        }
         assert_eq!(s.code("POST", "/torrents", good, r#"{"action":"list"}"#), 200);
         // пароль не снимает защиту от чужих сайтов: браузер приложил бы его к запросу сам
         let evil = format!("{good}Origin: http://evil.example\r\n");
@@ -827,7 +854,12 @@ mod tests {
 
     #[test]
     fn password_without_logins() {
-        let s = Site::new("nologin", "[modules]\npassword = что-то\n", "");
+        // непонятное слово — как без строки: пароль не задан, сервер открыт
+        let s = Site::new("nologin-typo", "[modules]\npassword = что-то\n", "");
+        assert_eq!(s.ask("GET", "/echo", "", "").0, 200);
+        drop(s);
+
+        let s = Site::new("nologin", "[modules]\npassword = yes\n", "");
         for h in ["", "Authorization: Basic YWRtaW46\r\n", "Authorization: Basic Og==\r\n", "Authorization: Basic \r\n"] {
             let (code, text) = s.ask("GET", "/", h, "");
             assert!(code == 401 && text.contains("логины не заданы"), "{h} {text}");

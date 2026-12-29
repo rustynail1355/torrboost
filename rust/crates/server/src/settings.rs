@@ -133,7 +133,7 @@ impl App {
     /// Что показать человеку: ошибки файла и причина, по которой качалка не запущена.
     pub(crate) fn all_problems(&self) -> Vec<String> {
         let why = self.no_engine.get().map(|w| w.trim_start_matches("ОШИБКА: ").to_string());
-        why.into_iter().chain(self.conf.problems()).collect()
+        why.into_iter().chain(self.conf.problems()).chain(over_disk(&self.conf.now().engine())).collect()
     }
 
     fn conf_state(&self) -> Response {
@@ -207,6 +207,10 @@ impl App {
             self.conf.commit(ch).map_err(unsaved)
         })?;
         ts_sys::log!("Настройки записаны в {} со страницы", ts_conf::NAME);
+        // Вместе с правкой начинают действовать и строки, вписанные в файл руками, — и ошибки в них.
+        for p in self.conf.problems() {
+            ts_sys::log!("ОШИБКА в {}: {p}", ts_conf::NAME);
+        }
         Ok(self.conf_state())
     }
 
@@ -240,6 +244,16 @@ impl App {
         self.exit(Exit::Restart);
         Ok(json(&js!({})))
     }
+}
+
+/// Кэш на диске может быть любым, но если он больше самого диска, об этом говорим: место кончится раньше.
+pub(crate) fn over_disk(set: &ts_contract::Settings) -> Option<String> {
+    let all = ts_sys::disk_size(set.cache_dir.as_deref()?)?;
+    let gb = |v: u64| format!("{:.1}", v as f64 / (1u64 << 30) as f64);
+    let text = |size| {
+        format!("Кэш на диске — {} ГБ, а весь диск — {} ГБ. Когда место кончится, сервер будет стирать старые куски", gb(size), gb(all))
+    };
+    (set.cache_size > all).then(|| text(set.cache_size))
 }
 
 /// Запрос с text/plain чужая страница отправит без спроса, с application/json — нет.

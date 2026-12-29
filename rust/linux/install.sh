@@ -2,7 +2,7 @@
 # TorrServer Boost на Linux без Docker: ставит программу и службу systemd. Вопросов не задаёт.
 #
 #   sudo sh install.sh                    поставить последний выпуск или обновиться до него
-#   sudo sh install.sh --version 3.1.0    то же для названного выпуска
+#   sudo sh install.sh --version 3.2.0    то же для названного выпуска
 #   sudo sh install.sh --local            из распакованного архива: поставить программу, которая лежит рядом, без интернета
 #   sudo sh install.sh rollback           вернуть прежнюю программу
 #   sudo sh install.sh remove             убрать программу и службу; настройки и раздачи остаются
@@ -29,7 +29,7 @@ die() { echo "ОШИБКА: $*" >&2; exit 1; }
 
 usage() {
   cat <<'X'
-sudo sh install.sh [--version 3.1.0] [--port 8097] [--fuse /папка]   поставить или обновить
+sudo sh install.sh [--version 3.2.0] [--port 8097] [--fuse /папка]   поставить или обновить
 sudo sh install.sh --local                                           поставить программу из этой папки, без интернета
 sudo sh install.sh rollback                                          вернуть прежнюю программу
 sudo sh install.sh remove                                            убрать; настройки и раздачи остаются

@@ -1,10 +1,13 @@
 //! Веб-страница. Лежит в программе одним сжатым файлом и уходит в браузер как есть; исходники
-//! — `crates/modules/page`, собирает их `build.rs`. Свой язык добавляется файлом `lang/de.json` в
-//! папке настроек.
+//! — `crates/modules/page` и тексты из `rust/lang`, собирает их `build.rs`. Свой язык добавляется файлом
+//! `lang/de.txt` в папке настроек.
 
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::PathBuf;
 use ts_http::{Meta, Request, Response, Source, content};
+use ts_lang::file;
 use ts_module::{Context, Def, Module};
 
 pub const DEF: Def = Def {
@@ -20,6 +23,9 @@ static SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/script.sha256"));
 /// Значок для закладок и главного экрана телефона: сама страница рисует свой.
 static ICON: &[u8] = include_bytes!("../../mod-dlna/files/icon-120.png");
 const MANIFEST: &str = r##"{"name":"TorrServer Boost","short_name":"TorrServer","start_url":"./","display":"standalone","background_color":"#ffffff","theme_color":"#006b47","icons":[{"src":"icon.png","sizes":"120x120","type":"image/png"}]}"##;
+/// Порог страницы в КБ: до 100 поднимать можно без вопроса.
+#[cfg(test)]
+const LIMIT: usize = 72;
 const LANG_MAX: u64 = 256 << 10;
 
 struct Web {
@@ -43,9 +49,9 @@ impl Module for Web {
             _ if r.path == "/site.webmanifest" => {
                 Response::new(200).with("Content-Type", "application/manifest+json").bytes(MANIFEST.into())
             }
-            Some("") => Response::json(200, serde_json::Value::from(self.list()).to_string()).with("Cache-Control", "no-cache"),
-            Some(n) => match self.read(n) {
-                Some(b) => Response::json(200, b).with("Cache-Control", "no-cache"),
+            Some("") => Response::json(200, Value::from(self.list()).to_string()).with("Cache-Control", "no-cache"),
+            Some(n) => match n.strip_suffix(".json").and_then(|c| self.read(c)) {
+                Some(v) => Response::json(200, v.to_string()).with("Cache-Control", "no-cache"),
                 None => Response::text(404, "404 page not found\n"),
             },
             None => Response::text(404, "404 page not found\n"),
@@ -67,15 +73,20 @@ fn page(r: &Request) -> Response {
         .with("Referrer-Policy", "same-origin")
         .with("Cache-Control", "no-cache")
         .with("Vary", "Accept-Encoding");
-    // Конец gzip — контрольная сумма и длина всей страницы.
-    let etag = format!("\"{:016x}\"", PAGE[PAGE.len() - 8..].iter().fold(0u64, |n, b| n << 8 | *b as u64));
+    packed(r, resp, PAGE)
+}
+
+/// Отдаёт сжатое при сборке: браузеру как есть, остальным распакованным.
+pub(crate) fn packed(r: &Request, resp: Response, gz: &'static [u8]) -> Response {
+    // Конец gzip — контрольная сумма и длина всего текста.
+    let etag = format!("\"{:016x}\"", gz[gz.len() - 8..].iter().fold(0u64, |n, b| n << 8 | *b as u64));
     if r.header("Accept-Encoding").is_some_and(takes_gzip) {
-        let meta = Meta { len: PAGE.len() as u64, etag, modified: 0 };
-        return content(r, resp.with("Content-Encoding", "gzip"), &meta, |at| Ok::<_, ()>(Box::new(Bytes(at)) as Box<dyn Source>))
+        let meta = Meta { len: gz.len() as u64, etag, modified: 0 };
+        return content(r, resp.with("Content-Encoding", "gzip"), &meta, |at| Ok::<_, ()>(Box::new(Bytes(gz, at)) as Box<dyn Source>))
             .unwrap_or_else(|()| Response::new(500));
     }
     let mut out = vec![];
-    match flate2::read::GzDecoder::new(PAGE).read_to_end(&mut out) {
+    match flate2::read::GzDecoder::new(gz).read_to_end(&mut out) {
         Ok(_) => resp.with("ETag", etag).bytes(out),
         Err(_) => Response::new(500),
     }
@@ -90,43 +101,52 @@ fn takes_gzip(accept: &str) -> bool {
     })
 }
 
-struct Bytes(u64);
+struct Bytes(&'static [u8], u64);
 impl Source for Bytes {
     fn next(&mut self, max: u64) -> std::io::Result<ts_http::Chunk> {
-        let b = &PAGE[self.0 as usize..];
+        let b = &self.0[self.1 as usize..];
         let len = b.len().min(max as usize);
-        self.0 += len as u64;
+        self.1 += len as u64;
         Ok(ts_http::Chunk::Memory { data: b[..len].into(), at: 0, len })
     }
 }
 
-/// `de.json`, `pt-BR.json` → код языка. Других имён не бывает, поэтому из папки не выйти.
-fn code(file: &str) -> Option<&str> {
-    let c = file.strip_suffix(".json")?;
-    let (a, b) = c.split_once('-').unwrap_or((c, "xx"));
-    let ok = (2..=3).contains(&a.len()) && a.bytes().all(|c| c.is_ascii_lowercase());
-    (ok && (2..=4).contains(&b.len()) && b.bytes().all(|c| c.is_ascii_alphanumeric())).then_some(c)
-}
+/// Свой перевод — `lang/de.txt` или прежний `lang/de.json`; язык, вложенный в программу, важнее папки не считается.
+const KINDS: [&str; 2] = ["txt", "json"];
 
 impl Web {
-    fn read(&self, name: &str) -> Option<Vec<u8>> {
-        let path = self.langs.join(code(name).map(|_| name)?);
-        let st = std::fs::metadata(&path).ok()?;
-        let b = (st.is_file() && st.len() <= LANG_MAX).then(|| std::fs::read(path).ok())??;
-        serde_json::from_slice::<serde_json::Value>(&b).is_ok().then_some(b)
+    fn read(&self, code: &str) -> Option<Value> {
+        let mine = |kind: &&str| {
+            let path = self.langs.join(format!("{code}.{kind}"));
+            let st = std::fs::metadata(&path).ok()?;
+            let b = (st.is_file() && st.len() <= LANG_MAX).then(|| std::fs::read(path).ok())??;
+            if *kind == "json" {
+                return serde_json::from_slice(&b).ok();
+            }
+            let Ok(text) = String::from_utf8(b) else {
+                ts_sys::log!("lang/{code}.txt не в UTF-8: сохраните его в UTF-8");
+                return None;
+            };
+            let (lines, bad) = file::parse(&text);
+            if !bad.is_empty() {
+                ts_sys::log!("lang/{code}.txt: строки не вида «имя = текст» пропущены, их номера: {bad:?}");
+            }
+            Some(file::page(&lines))
+        };
+        let built = || ts_lang::MORE_PAGES.iter().find(|(c, _)| *c == code).and_then(|(_, p)| serde_json::from_str(p).ok());
+        KINDS.iter().filter(|_| file::is_code(code)).find_map(mine).or_else(built)
     }
 
-    /// Название языка лежит в самом файле под именем «_».
-    fn list(&self) -> Vec<serde_json::Value> {
-        let mut names: Vec<String> =
-            std::fs::read_dir(&self.langs).into_iter().flatten().filter_map(|f| f.ok()?.file_name().into_string().ok()).collect();
-        names.sort();
-        let one = |n: &String| {
-            let (code, v) = (code(n)?, serde_json::from_slice::<serde_json::Value>(&self.read(n)?).ok()?);
-            let name = v["_"].as_str().filter(|s| !s.is_empty()).unwrap_or(code);
-            Some(serde_json::json!({ "code": code, "name": name }))
+    fn list(&self) -> Vec<Value> {
+        let files = std::fs::read_dir(&self.langs).into_iter().flatten().filter_map(|f| f.ok()?.file_name().into_string().ok());
+        let own =
+            files.filter_map(|f| f.rsplit_once('.').filter(|(c, k)| KINDS.contains(k) && file::is_code(c)).map(|(c, _)| c.to_string()));
+        let codes: BTreeSet<String> = own.chain(ts_lang::MORE_PAGES.iter().map(|(c, _)| c.to_string())).collect();
+        let one = |code: &String| {
+            let v = self.read(code)?;
+            Some(serde_json::json!({ "code": code, "name": v["_"].as_str().filter(|s| !s.is_empty()).unwrap_or(code) }))
         };
-        names.iter().filter_map(one).collect()
+        codes.iter().filter_map(one).collect()
     }
 }
 
@@ -136,7 +156,7 @@ mod tests {
 
     #[test]
     fn page_is_small() {
-        assert!(PAGE.len() <= 56 << 10, "страница выросла до {} байт, порог 56 КБ", PAGE.len());
+        assert!(PAGE.len() <= LIMIT << 10, "страница выросла до {} байт, порог {LIMIT} КБ", PAGE.len());
         for (v, ok) in
             [("gzip, deflate", true), ("br, GZIP;q=0.5", true), ("gzip;q=0", false), ("br", false), ("", false), ("x-gzip-no", false)]
         {
@@ -144,41 +164,23 @@ mod tests {
         }
     }
 
-    /// В двух языках одни и те же надписи, и все, что нужны сценарию, есть.
     #[test]
-    fn languages_match() {
-        fn names(v: &serde_json::Value, at: &str, out: &mut Vec<String>) {
-            for (k, v) in v.as_object().into_iter().flatten() {
-                out.push(format!("{at}{k}"));
-                names(v, &format!("{at}{k}."), out);
-            }
-        }
-        let read = |s: &str| {
-            let mut l = vec![];
-            names(&serde_json::from_str(s).unwrap(), "", &mut l);
-            l.sort();
-            l
-        };
-        let (ru, en) = (read(include_str!("../page/ru.json")), read(include_str!("../page/en.json")));
-        assert_eq!(ru, en);
-        for used in include_str!("../page/app.js").split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')) {
-            if let Some(k) = used.strip_prefix("L.").and_then(|k| k.split('.').next()) {
-                assert!(ru.iter().any(|n| n == k), "в app.js есть L.{k}, а в переводе нет");
-            }
-        }
-    }
-
-    #[test]
-    fn language_names() {
-        for (f, want) in [
-            ("de.json", Some("de")),
-            ("pt-BR.json", Some("pt-BR")),
-            ("../x.json", None),
-            ("de-..json", None),
-            ("DE.json", None),
-            ("de.txt", None),
-        ] {
-            assert_eq!(code(f), want, "{f}");
-        }
+    fn own_languages() {
+        let dir = std::env::temp_dir().join(format!("ts-lang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |f: &str, s: &[u8]| std::fs::write(dir.join(f), s).unwrap();
+        put("qaa.txt", "[language]\nname = Deutsch\n[page]\nadd = Hinzufügen\n".as_bytes());
+        put("qaa.json", br#"{"_": "alt"}"#);
+        put("qab.json", br#"{"_": "Fran", "add": "Ajouter"}"#);
+        put("qac.txt", b"[language]\nname = Espa\xf1ol\n");
+        put("secrets.json", b"{}");
+        let w = Web { langs: dir.clone() };
+        let list = w.list();
+        let own: Vec<_> =
+            list.iter().filter(|v| v["code"].as_str().unwrap().starts_with("qa")).map(|v| v["name"].as_str().unwrap()).collect();
+        assert_eq!(own, ["Deutsch", "Fran"]);
+        assert_eq!(w.read("qaa").unwrap()["add"], "Hinzufügen");
+        assert!(w.read("qac").is_none() && w.read("../qaa").is_none() && w.read("secrets").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

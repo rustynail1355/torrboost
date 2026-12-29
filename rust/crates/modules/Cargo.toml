@@ -25,18 +25,20 @@ tmdb = ["dep:ts-mod-tmdb"]
 transcode = ["dep:ts-mod-transcode"]
 viewed = []
 watch_folder = ["dep:ts-mod-watch-folder"]
-web = ["dep:flate2", "dep:serde_json", "dep:sha2", "dep:zopfli"]
+web = ["dep:flate2", "dep:serde_json", "dep:sha2", "dep:ts-lang", "dep:zopfli"]
 webdav = ["dep:ts-mod-webdav"]
 
 # Только для сборки страницы, в программу не входят.
 [build-dependencies]
-serde_json = { workspace = true, optional = true }
+ts-lang = { workspace = true, optional = true }
 sha2 = { version = "0.10", optional = true }
 zopfli = { version = "0.8", default-features = false, features = ["gzip", "std"], optional = true }
 
 [dependencies]
 ts-module.workspace = true
 ts-http.workspace = true
+ts-lang = { workspace = true, optional = true }
+ts-sys.workspace = true
 ts-mod-api-docs = { workspace = true, optional = true }
 ts-mod-discovery = { workspace = true, optional = true }
 ts-mod-dlna = { workspace = true, optional = true }

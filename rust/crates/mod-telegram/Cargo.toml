@@ -9,6 +9,7 @@ description = "Модуль telegram: управление сервером че
 ts-client.workspace = true
 ts-contract.workspace = true
 ts-lan.workspace = true
+ts-lang.workspace = true
 ts-module.workspace = true
 ts-sys.workspace = true
 serde.workspace = true

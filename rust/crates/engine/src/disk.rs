@@ -8,6 +8,7 @@
 //!
 //! Без папки кэш в памяти: тот же поток раскладывает блоки по кускам и считает суммы.
 
+use crate::keep::Keep;
 use crate::pick::BLOCK;
 use crate::rules::unix;
 use crate::torrent::{FileInfo, get, int};
@@ -194,6 +195,10 @@ pub struct Shared {
     mem: Mutex<HashMap<u32, Vec<Group>>>,
     /// Память вытесненных групп, которую уже никто не читает.
     spare: Mutex<Vec<Arc<[u8]>>>,
+    /// Скачивание в обычные файлы.
+    keep: Mutex<Option<Arc<Keep>>>,
+    /// Кусок лежит или пишется в них, а не в кэше.
+    filed: Vec<AtomicBool>,
 }
 
 impl Shared {
@@ -225,6 +230,8 @@ impl Shared {
             lost: Mutex::default(),
             mem: Mutex::default(),
             spare: Mutex::default(),
+            keep: Mutex::default(),
+            filed: (0..n).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
@@ -238,6 +245,25 @@ impl Shared {
 
     pub fn is_done(&self, p: usize) -> bool {
         self.done[p].load(Acquire)
+    }
+
+    pub fn keep(&self) -> Option<Arc<Keep>> {
+        lock(&self.keep).clone()
+    }
+
+    pub fn is_filed(&self, p: usize) -> bool {
+        self.filed[p].load(Acquire)
+    }
+
+    /// Файл, в котором лежит место `off` куска: где в нём этот байт и сколько байт подряд.
+    pub fn file(&self, p: usize, off: u64, len: usize) -> io::Result<(File, u64, usize)> {
+        let k = self.keep().ok_or(io::ErrorKind::NotFound)?;
+        // Скачанный файл пропал — это беда: качать его заново без спроса нельзя. А фильм пусть идёт дальше из сети.
+        k.open(p, off, len).inspect_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                k.fail_io(e)
+            }
+        })
     }
 
     /// Сколько байт куска лежит на диске.
@@ -320,6 +346,15 @@ impl Shared {
 
     /// Часть готового куска: для пира и для поиска того, кто испортил кусок.
     fn read(&self, f: impl Fn() -> PathBuf, p: usize, begin: usize, len: usize) -> io::Result<Vec<u8>> {
+        if let Some(k) = self.keep().filter(|_| self.is_filed(p)) {
+            let mut out = vec![0; len];
+            k.read(p, begin, &mut out).inspect_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    k.fail_io(e)
+                }
+            })?;
+            return Ok(out);
+        }
         let mut out = vec![0; if self.dir.is_some() { len } else { 0 }];
         if self.dir.is_some() {
             read_exact(&File::open(f())?, &mut out, begin as u64)?;
@@ -429,6 +464,13 @@ impl Shared {
             w.store(0, Release);
         }
         self.tries[p].fetch_add(1, AcqRel);
+        if self.filed[p].swap(false, AcqRel) {
+            if let Some(k) = self.keep() {
+                k.set(p, false);
+            }
+            self.doubt[p].store(SURE, Release);
+            return;
+        }
         if self.dir.is_none() {
             let gone = lock(&self.mem).remove(&(p as u32));
             if self.closed.load(Acquire) {
@@ -445,6 +487,14 @@ impl Shared {
         let _ = std::fs::remove_file(part);
         let _ = std::fs::remove_file(ok);
         self.doubt[p].store(SURE, Release); // последним: иначе читатель успел бы открыть испорченный файл
+    }
+
+    /// Кусок лежит в обычных файлах, проверен.
+    fn adopt(&self, k: &Keep, p: usize) {
+        self.forget(p); // копия в кэше больше не нужна
+        k.set(p, true);
+        self.filed[p].store(true, Release);
+        self.done[p].store(true, Release);
     }
 
     /// Ждать, пока что-нибудь изменится, но не дольше `d`. `ready` проверяется под замком.
@@ -575,6 +625,8 @@ pub fn erase(dir: &Path, all: bool, till: u64) {
 }
 
 struct Part {
+    /// Пишем сразу в обычные файлы.
+    keep: Option<Arc<Keep>>,
     wait: Vec<Block>,
     wrote: Vec<bool>,
     nwrote: usize,
@@ -586,7 +638,9 @@ const RUN: usize = 32; // писать, когда накопилось стол
 
 impl Part {
     fn new(sh: &Shared, p: usize) -> io::Result<Part> {
-        if let Some(dir) = &sh.dir {
+        let keep = sh.keep().filter(|k| k.takes(p));
+        sh.filed[p].store(keep.is_some(), Release);
+        if let Some(dir) = sh.dir.as_ref().filter(|_| keep.is_none()) {
             let new = || File::options().write(true).create_new(true).open(sh.part(p));
             new().or_else(|e| match e.kind() {
                 io::ErrorKind::NotFound => std::fs::create_dir(dir).and_then(|_| new()), // папку раздачи удалили у нас из-под рук
@@ -595,7 +649,7 @@ impl Part {
         }
         let n = (sh.size(p) as usize).div_ceil(BLOCK);
         let ctx = digest::Context::new(&digest::SHA1_FOR_LEGACY_USE_ONLY);
-        Ok(Part { wait: vec![], wrote: vec![false; n], nwrote: 0, ctx, hashed: 0 })
+        Ok(Part { keep, wait: vec![], wrote: vec![false; n], nwrote: 0, ctx, hashed: 0 })
     }
 
     fn flush(&mut self, sh: &Shared, p: usize, free: &mut Vec<Buf>) -> io::Result<()> {
@@ -608,7 +662,7 @@ impl Part {
     }
 
     fn write(&mut self, sh: &Shared, p: usize, size: usize, w: &[Block]) -> io::Result<()> {
-        if sh.dir.is_none() {
+        if sh.dir.is_none() && self.keep.is_none() {
             for b in w {
                 sh.remember(p, b);
                 self.wrote[b.block as usize] = true;
@@ -625,10 +679,20 @@ impl Part {
             return Ok(());
         }
         // Открыт только на время записи: начатых кусков бывает больше, чем система даёт держать файлов.
-        let f = File::options().read(true).write(true).open(sh.part(p))?;
+        let f = match self.keep {
+            None => Some(File::options().read(true).write(true).open(sh.part(p))?),
+            Some(_) => None,
+        };
+        let keep = self.keep.clone();
+        let (f, keep) = (f.as_ref(), keep.as_ref());
         for run in w.chunk_by(|a, b| a.block + 1 == b.block) {
             let data: Vec<io::IoSlice> = run.iter().map(|b| io::IoSlice::new(&b.buf[..b.len as usize])).collect();
-            ts_sys::write_at(&f, &data, run[0].block as u64 * BLOCK as u64)?;
+            let at = run[0].block as usize * BLOCK;
+            if let Some(f) = f {
+                ts_sys::write_at(f, &data, at as u64)?;
+            } else if let Some(keep) = keep {
+                keep.write(p, at, &data)?;
+            }
             for b in run {
                 self.wrote[b.block as usize] = true;
                 sh.have[p * sh.words + b.block as usize / 64].fetch_or(1 << (b.block % 64), Release);
@@ -652,7 +716,11 @@ impl Part {
             }
             let (a, b) = (self.hashed * BLOCK, (e * BLOCK).min(size));
             back.resize(b - a, 0);
-            read_exact(&f, &mut back, a as u64)?;
+            if let Some(f) = f {
+                read_exact(f, &mut back, a as u64)?;
+            } else if let Some(keep) = keep {
+                keep.read(p, a, &mut back)?;
+            }
             self.ctx.update(&back);
             self.hashed = e;
         }
@@ -660,7 +728,7 @@ impl Part {
     }
 }
 
-fn read_exact(f: &File, mut buf: &mut [u8], mut at: u64) -> io::Result<()> {
+pub fn read_exact(f: &File, mut buf: &mut [u8], mut at: u64) -> io::Result<()> {
     while !buf.is_empty() {
         let n = ts_sys::read_at(f, buf, at)?;
         if n == 0 {
@@ -680,6 +748,14 @@ pub enum Job {
     Read(Ask),
     /// Длительность фильма, который начинается здесь; его начало уже скачано.
     Duration(u64, usize),
+    /// Скачивание в файлы: прежнее, если было, кончилось.
+    Keep(Arc<Keep>),
+    /// Эти куски уже лежат в файлах. Пустой список — больше таких нет, новое можно писать туда же.
+    Adopt(Vec<usize>),
+    /// Перенести готовый кусок из кэша в файлы.
+    Import(usize),
+    /// Скачивание встало: накопленные блоки не держать в памяти.
+    Rest,
     #[cfg(test)]
     Fall,
 }
@@ -695,17 +771,24 @@ pub struct Ask {
 }
 
 pub enum Out {
+    /// Куски, которые лежат в кэше с прошлого раза: первый ответ потока диска.
+    Restored(Vec<usize>),
     Checked(Checked),
     Read(Ask, Vec<u8>),
     Duration(u64, Option<crate::pace::Head>),
-    /// Кусок записать не удалось. `Job::Drop` в ответ обязателен: до него блоки куска не принимаются.
-    Failed(usize, io::Error),
+    /// Кусок записать не удалось. `Job::Drop` в ответ обязателен: до него блоки куска не принимаются. Без причины — о ней
+    /// уже сказало скачивание в файлы.
+    Failed(usize, Option<io::Error>),
+    /// Кусок перенесён в файлы; `false` — его в кэше уже нет или он испорчен.
+    Imported(usize, Option<bool>),
 }
 
 /// Кусок проверен. Суммы блоков нужны, только если он хоть раз не сошёлся: по ним ищут, кто испортил.
 pub struct Checked {
     pub piece: usize,
     pub ok: bool,
+    /// Лежит в обычных файлах, а не в кэше.
+    pub filed: bool,
     pub sums: Vec<u64>,
 }
 
@@ -721,6 +804,25 @@ struct Disk<'a> {
     broken: HashSet<u32>, // не записались, ждём Job::Drop
     failed: HashSet<u32>, // хоть раз не сошлась сумма
     free: Vec<Buf>,
+}
+
+/// Для проверок: пока жив ответ, поток диска этой раздачи не заканчивает работу.
+#[cfg(test)]
+pub fn hold(hash: [u8; 20]) -> Arc<()> {
+    let a = Arc::new(());
+    lock(&HELD).push((hash, Arc::downgrade(&a)));
+    a
+}
+
+#[cfg(test)]
+static HELD: Mutex<Vec<([u8; 20], std::sync::Weak<()>)>> = Mutex::new(vec![]);
+
+#[cfg(test)]
+pub fn held(hash: [u8; 20]) {
+    let all: Vec<_> = lock(&HELD).iter().filter(|h| h.0 == hash).map(|h| h.1.clone()).collect();
+    while all.iter().any(|h| h.strong_count() > 0) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Поток диска: живёт, пока сеть держит другой конец очереди.
@@ -781,6 +883,44 @@ pub fn run(sh: Arc<Shared>, rx: Receiver<Job>, tx: Sender<Out>) {
                 let _ = d.tx.send(Out::Duration(at, sh.head(at, len).ok().and_then(|b| crate::pace::head(&b))));
                 continue;
             }
+            Job::Keep(k) => {
+                // Начатое для прежнего набора туда не дописать: лишний файл сейчас сотрут, а новому целым такой кусок не станет.
+                for p in d.parts.extract_if(|_, x| x.keep.is_some()).map(|(p, _)| p) {
+                    d.broken.insert(p);
+                    let _ = d.tx.send(Out::Failed(p as usize, None));
+                }
+                *lock(&sh.keep) = Some(k);
+                continue;
+            }
+            Job::Adopt(v) => {
+                let Some(k) = sh.keep() else { continue };
+                if v.is_empty() {
+                    // Записано для прежнего набора файлов, пока готовили этот: качаем заново.
+                    lock(&sh.lost).extend((0..sh.count()).filter(|p| sh.is_done(*p) && sh.is_filed(*p) && !k.has(*p)));
+                    k.accept();
+                }
+                for p in v {
+                    d.parts.remove(&(p as u32));
+                    d.broken.remove(&(p as u32));
+                    sh.adopt(&k, p);
+                }
+                sh.wake();
+                continue;
+            }
+            Job::Rest => {
+                let mut bad = vec![];
+                for (p, part) in d.parts.iter_mut().filter(|(_, x)| x.keep.is_some() && !x.wait.is_empty()) {
+                    if let Err(e) = part.flush(&sh, *p as usize, &mut d.free) {
+                        bad.push((*p, e));
+                    }
+                }
+                bad.into_iter().for_each(|(p, e)| d.fail(p, e));
+            }
+            Job::Import(p) => {
+                let ok = d.import(p);
+                let _ = d.tx.send(Out::Imported(p, ok));
+                continue;
+            }
             #[cfg(test)]
             Job::Fall => panic!("сбой диска для проверки"),
         }
@@ -797,7 +937,37 @@ impl Disk<'_> {
     fn fail(&mut self, p: u32, e: io::Error) {
         self.parts.remove(&p);
         self.broken.insert(p);
+        let filed = self.sh.keep().filter(|_| self.sh.is_filed(p as usize));
+        let e = match filed {
+            Some(k) => {
+                k.fail_io(&e);
+                None
+            }
+            None => Some(e),
+        };
         let _ = self.tx.send(Out::Failed(p as usize, e));
+    }
+
+    /// Переносит готовый кусок из кэша в файлы.
+    fn import(&mut self, p: usize) -> Option<bool> {
+        let sh = self.sh;
+        let k = sh.keep().filter(|k| k.takes(p) && sh.is_done(p) && !sh.is_filed(p))?;
+        let (size, mut ctx) = (sh.size(p) as usize, digest::Context::new(&digest::SHA1_FOR_LEGACY_USE_ONLY));
+        for at in (0..size).step_by(1 << 20) {
+            let Ok(b) = sh.read(|| sh.ok(p), p, at, (size - at).min(1 << 20)) else { return Some(false) };
+            ctx.update(&b);
+            if let Err(e) = k.write(p, at, &[io::IoSlice::new(&b)]) {
+                k.fail_io(&e);
+                return None;
+            }
+        }
+        // Не сошлось — записанное не считается: кусок скачается заново.
+        if ctx.finish().as_ref() != &sh.hashes[p * 20..p * 20 + 20] {
+            return Some(false);
+        }
+        sh.adopt(&k, p);
+        sh.wake();
+        Some(true)
     }
 
     fn block(&mut self, b: Block) {
@@ -815,7 +985,7 @@ impl Disk<'_> {
         };
         part.wait.push(b);
         let full = part.nwrote + part.wait.len() == part.wrote.len();
-        if part.wait.len() < RUN && !full && sh.dir.is_some() {
+        if part.wait.len() < RUN && !full && (sh.dir.is_some() || part.keep.is_some()) {
             return;
         }
         if let Err(e) = part.flush(sh, p as usize, &mut self.free) {
@@ -828,13 +998,21 @@ impl Disk<'_> {
 
     fn check(&mut self, p: u32, part: Part) {
         let (sh, i) = (self.sh, p as usize);
+        // Пока кусок качался, выбрали ещё файлы: части нового файла в нём нет.
+        if part.keep.as_ref().is_some_and(|k| sh.keep().is_none_or(|now| !Arc::ptr_eq(k, &now))) {
+            self.broken.insert(p);
+            let _ = self.tx.send(Out::Failed(i, None));
+            return;
+        }
         let ok = part.ctx.finish().as_ref() == &sh.hashes[i * 20..i * 20 + 20];
         let mut s = vec![];
         if !ok || self.failed.contains(&p) {
             s = sh.read(|| sh.part(i), i, 0, sh.size(i) as usize).map_or(vec![], |b| sums(&b));
         }
         if ok {
-            if sh.dir.is_some()
+            if let Some(k) = &part.keep {
+                k.set(i, true);
+            } else if sh.dir.is_some()
                 && let Err(e) = std::fs::rename(sh.part(i), sh.ok(i))
             {
                 return self.fail(p, e);
@@ -846,7 +1024,7 @@ impl Disk<'_> {
             self.failed.insert(p);
             sh.forget(i);
         }
-        let _ = self.tx.send(Out::Checked(Checked { piece: i, ok, sums: s }));
+        let _ = self.tx.send(Out::Checked(Checked { piece: i, ok, filed: part.keep.is_some(), sums: s }));
     }
 
     /// Куски, которых ждут читатели, пишем сразу, а не копим.

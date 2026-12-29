@@ -25,12 +25,16 @@ pub fn stat(app: &App, r: &Request) -> Result<Response, Response> {
             "peers: {} active ({} seeders, {} uTP), {} known, {} pending, {} dialing",
             s.peers_active, s.seeders, s.peers_utp, s.peers_known, s.peers_pending, s.peers_dialing
         );
+        for (from, o) in ts_contract::Origin::ALL.iter().zip(s.origins).filter(|x| x.1 != Default::default()) {
+            let _ = writeln!(out, "  from {}: {} known, {} answered, {} active", from.name(), o.known, o.met, o.active);
+        }
         for p in engine.peers(t.hash).unwrap_or_default() {
             let how = if p.utp { "uTP" } else { "TCP" };
             let _ = writeln!(
                 out,
-                "  {} {how}{}{} has {:.0}%, down {:.0} B/s, up {:.0} B/s, useful {}, {}",
+                "  {} {how} from {}{}{} has {:.0}%, down {:.0} B/s, up {:.0} B/s, useful {}, {}",
                 p.addr,
+                p.origin.name(),
                 if p.encrypted { " encrypted" } else { "" },
                 if p.choked { " choked" } else { "" },
                 p.has * 100.,

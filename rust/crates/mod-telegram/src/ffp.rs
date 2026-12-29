@@ -18,7 +18,7 @@ pub fn command(t: &Talk, args: &[&str]) -> Done {
     }
     match t.bot.ask("GET", &format!("/ffp/{hash}/{n}"), &[], &mut || t.bot.api.stopped()) {
         Err(e) if e == "status 404" => t.send(t.tr("ffp_off")),
-        Err(e) => t.send(&fill(t.tr("ffp_error"), &[&escape(&t.bot.api.plain(&e))])),
+        Err(e) => t.send(&fill(t.tr("ffp_error"), &[&escape(&t.why(&e))])),
         Ok(v) if rest.last().is_some_and(|a| ["json", "--json", "-j"].contains(&&*a.to_lowercase())) => {
             let raw = serde_json::to_string_pretty(&v).unwrap_or_default();
             t.send(&format!("<pre>{}</pre>", fit(raw.lines())))

@@ -41,7 +41,7 @@ if [ "${1:-}" != --inside ]; then
   six=; [ ! -d /proc/sys/net/ipv6 ] || six="--sysctl net.ipv6.conf.lo.disable_ipv6=0"
   # Без UTF-8 Wine не создаёт файлов с русскими именами.
   inside() { docker run --rm --init $six -e LC_ALL=C.UTF-8 --cpus "${CPUS:-6}" -u "$(id -u):$(id -g)" -e HOME=/tmp/home -e WINEDEBUG=-all -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 \
-    -e CARGO_HOME=/src/.cargo-home -e TS_VERSION="$num" -v "$PWD":/src -w /src $IMAGE ./build.sh --inside "$@"; }
+    -e CARGO_HOME=/src/.cargo-home -e TS_VERSION="$num" -e TS_UPDATE_SITE -e TS_UPDATE_KEYS -v "$PWD":/src -w /src $IMAGE ./build.sh --inside "$@"; }
   # ffprobe и ffmpeg собираются минут по десять, поэтому готовые лежат в общем кэше, папка названа по рецепту: после
   # правки рецепта или образа сборки программа собирается заново, а соседние копии кода берут готовую.
   tool() {
@@ -146,7 +146,7 @@ build() {
   echo "$1: $(stat -c %s "out/torrserver-$1$ext") байт"
 }
 
-OURS="-p ts-sys -p ts-allow -p ts-contract -p ts-conf -p ts-store -p ts-client -p ts-http -p ts-module -p ts-names -p ts-modules -p ts-feed -p ts-lan -p ts-tree -p ts-mod-api-docs -p ts-mod-discovery -p ts-mod-dlna -p ts-mod-fuse -p ts-mod-https -p ts-mod-mcp -p ts-mod-mediainfo -p ts-mod-msx -p ts-mod-rutor -p ts-mod-subtitles -p ts-mod-telegram -p ts-mod-tmdb -p ts-mod-torznab -p ts-mod-transcode -p ts-mod-watch-folder -p ts-mod-webdav -p ts-engine -p torrserver"
+OURS="-p ts-sys -p ts-allow -p ts-contract -p ts-conf -p ts-store -p ts-client -p ts-http -p ts-module -p ts-names -p ts-modules -p ts-feed -p ts-lan -p ts-lang -p ts-tree -p ts-mod-api-docs -p ts-mod-discovery -p ts-mod-dlna -p ts-mod-fuse -p ts-mod-https -p ts-mod-mcp -p ts-mod-mediainfo -p ts-mod-msx -p ts-mod-rutor -p ts-mod-subtitles -p ts-mod-telegram -p ts-mod-tmdb -p ts-mod-torznab -p ts-mod-transcode -p ts-mod-watch-folder -p ts-mod-webdav -p ts-engine -p torrserver"
 check() {
   rustfmt --check --edition 2024 $(find crates -name '*.rs')
   cargo clippy -q --locked $OURS --all-targets -- -D warnings
@@ -163,12 +163,12 @@ check() {
 tests() {
   echo "== Linux x86-64"; cargo test -q --locked $OURS
   echo "== Linux ARM64 (QEMU)"
-  # zigbuild только собирает; запускает собранное сам cargo через QEMU
+  # zigbuild только собирает. Запускаем сами, каждый тест — из папки его части, как cargo test: иначе не найдёт файлов рядом.
   cargo zigbuild --tests --target aarch64-unknown-linux-musl $OURS --message-format=json 2>/dev/null | python3 -c '
-import json, sys
+import json, os, sys
 for l in sys.stdin:
     m = json.loads(l)
-    if m.get("executable") and m.get("profile", {}).get("test"): print(m["executable"])' | while read -r t; do qemu-aarch64-static "$t" -q; done
+    if m.get("executable") and m.get("profile", {}).get("test"): print(os.path.dirname(m["manifest_path"]), m["executable"], sep="\t")' | while IFS=$'\t' read -r d t; do (cd "$d" && qemu-aarch64-static "$t" -q); done
   echo "== Windows (Wine)"; cargo test -q --target x86_64-pc-windows-gnu $OURS
 }
 

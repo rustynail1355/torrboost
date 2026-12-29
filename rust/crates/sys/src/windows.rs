@@ -2,13 +2,13 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::net::TcpStream;
 use std::os::windows::fs::FileExt;
-use std::os::windows::io::AsRawSocket;
+use std::os::windows::io::{AsRawHandle, AsRawSocket};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HANDLE, TRUE};
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
-use windows_sys::Win32::System::IO::CancelIoEx;
+use windows_sys::Win32::System::IO::{CancelIoEx, DeviceIoControl};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 /// Строка для Windows: UTF-16 с нулём в конце.
@@ -143,6 +143,13 @@ pub fn stop_signal() -> io::Result<Receiver<bool>> {
     Ok(rx)
 }
 
+pub fn sparse(f: &File) {
+    const FSCTL_SET_SPARSE: u32 = 0x900C4;
+    let mut n = 0;
+    let none = std::ptr::null_mut();
+    unsafe { DeviceIoControl(f.as_raw_handle() as HANDLE, FSCTL_SET_SPARSE, none, 0, none, 0, &mut n, none as _) };
+}
+
 pub fn write_at(f: &File, parts: &[io::IoSlice], mut at: u64) -> io::Result<()> {
     for p in parts {
         let mut p: &[u8] = p;
@@ -252,11 +259,20 @@ pub fn uptime() -> Option<std::time::Duration> {
 }
 
 pub fn free(dir: &Path) -> Option<u64> {
+    space(dir).map(|s| s.0)
+}
+
+pub fn disk_size(dir: &Path) -> Option<u64> {
+    space(dir).map(|s| s.1)
+}
+
+/// Сколько ещё можно записать и сколько всего.
+fn space(dir: &Path) -> Option<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-    let (mut ours, none) = (0, std::ptr::null_mut());
-    (unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut ours, none, none) } != 0).then_some(ours)
+    let (mut ours, mut all) = (0, 0);
+    (unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut ours, &mut all, std::ptr::null_mut()) } != 0).then_some((ours, all))
 }
 
 pub fn memory() -> Option<u64> {
@@ -287,6 +303,50 @@ pub fn calm(c: &std::process::Child) {
     use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, SetPriorityClass};
     unsafe {
         SetPriorityClass(std::os::windows::io::AsRawHandle::as_raw_handle(c), BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
+pub fn seat(_: &Path) -> Option<crate::Seat> {
+    None
+}
+
+/// Работающую программу Windows удалить не даёт, а переименовать — даёт.
+pub fn replace_program(exe: &Path, new: &Path, prev: &Path) -> io::Result<()> {
+    std::fs::metadata(new)?;
+    let old = |f: &Path| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("torrserver.old-"));
+    let list = exe.parent().and_then(|d| std::fs::read_dir(d).ok());
+    list.into_iter().flatten().flatten().filter(|f| old(&f.path())).for_each(|f| drop(std::fs::remove_file(f.path())));
+    // Прежнюю может ещё держать процесс, который ждёт нынешнюю.
+    if prev.exists() && std::fs::remove_file(prev).is_err() {
+        std::fs::rename(prev, exe.with_file_name(format!("torrserver.old-{}.exe", std::process::id())))?;
+    }
+    std::fs::rename(exe, prev)?;
+    std::fs::rename(new, exe).inspect_err(|_| drop(std::fs::rename(prev, exe)))
+}
+
+pub fn hand_over(mut c: std::process::Command, stay: bool) -> io::Error {
+    let mut child = match c.spawn() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    if !stay {
+        std::process::exit(0);
+    }
+    // Снимут этот процесс — уйдёт и сервер, а не останется без хозяина.
+    die_together(&child);
+    let code = child.wait().ok().and_then(|s| s.code());
+    std::process::exit(code.unwrap_or(1));
+}
+
+fn die_together(child: &std::process::Child) {
+    use windows_sys::Win32::System::JobObjects::*;
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let mut set: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        // Браузер, который откроет сервер, под это не попадает.
+        set.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const set).cast(), size_of_val(&set) as u32);
+        AssignProcessToJobObject(job, std::os::windows::io::AsRawHandle::as_raw_handle(child));
     }
 }
 

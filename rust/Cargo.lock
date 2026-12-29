@@ -435,30 +435,34 @@ dependencies = [
 
 [[package]]
 name = "torrserver"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
+ "aws-lc-rs",
  "miniz_oxide",
  "serde",
  "serde_json",
  "ts-allow",
+ "ts-client",
  "ts-conf",
  "ts-contract",
  "ts-engine",
  "ts-http",
+ "ts-lang",
  "ts-module",
  "ts-modules",
  "ts-names",
  "ts-store",
  "ts-sys",
+ "ts-tree",
 ]
 
 [[package]]
 name = "ts-allow"
-version = "3.1.0"
+version = "3.2.0"
 
 [[package]]
 name = "ts-client"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "rustls",
  "ts-contract",
@@ -469,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "ts-conf"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -480,11 +484,11 @@ dependencies = [
 
 [[package]]
 name = "ts-contract"
-version = "3.1.0"
+version = "3.2.0"
 
 [[package]]
 name = "ts-engine"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "aws-lc-rs",
  "flate2",
@@ -500,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "ts-feed"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-contract",
  "ts-http",
@@ -510,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "ts-http"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "httparse",
  "httpdate",
@@ -519,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "ts-lan"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-http",
  "ts-module",
@@ -527,8 +531,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ts-lang"
+version = "3.2.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ts-mod-api-docs"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "flate2",
  "serde_json",
@@ -538,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-discovery"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-contract",
  "ts-http",
@@ -549,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-dlna"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-allow",
  "ts-contract",
@@ -561,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-fuse"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-contract",
  "ts-module",
@@ -571,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-https"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "aws-lc-rs",
  "rustls",
@@ -586,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-mcp"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -599,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-mediainfo"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde_json",
  "ts-contract",
@@ -611,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-msx"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -624,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-rutor"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "flate2",
  "serde",
@@ -639,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-subtitles"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -652,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-telegram"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -660,13 +671,14 @@ dependencies = [
  "ts-contract",
  "ts-http",
  "ts-lan",
+ "ts-lang",
  "ts-module",
  "ts-sys",
 ]
 
 [[package]]
 name = "ts-mod-tmdb"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -678,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-torznab"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "httpdate",
  "serde",
@@ -692,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-transcode"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -705,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-watch-folder"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-contract",
  "ts-http",
@@ -715,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "ts-mod-webdav"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "httpdate",
  "ts-contract",
@@ -726,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "ts-module"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-contract",
  "ts-http",
@@ -735,12 +747,13 @@ dependencies = [
 
 [[package]]
 name = "ts-modules"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "flate2",
  "serde_json",
  "sha2",
  "ts-http",
+ "ts-lang",
  "ts-mod-api-docs",
  "ts-mod-discovery",
  "ts-mod-dlna",
@@ -758,12 +771,13 @@ dependencies = [
  "ts-mod-watch-folder",
  "ts-mod-webdav",
  "ts-module",
+ "ts-sys",
  "zopfli",
 ]
 
 [[package]]
 name = "ts-names"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-contract",
  "ts-sys",
@@ -771,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "ts-store"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -781,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "ts-sys"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "libc",
  "socket2",
@@ -790,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "ts-tree"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "ts-contract",
  "ts-module",

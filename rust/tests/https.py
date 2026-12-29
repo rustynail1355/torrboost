@@ -156,8 +156,9 @@ def files(binary):
 def refusals(binary):
     busy = socket.create_server(("127.0.0.1", TLS))
     for name, conf, args in (("ключ --ssl, порт занят", "[modules]\ndiscovery = no\n", ("--ssl", "--sslport", str(TLS))), ("only в файле, порт занят", CONF + "only = yes\n", ()),
-                             ("only с опечаткой", CONF.replace(str(TLS), "18444") + "only = дa\n", ()), ("--https-only без --ssl", "", ("--https-only",)), ("--ssl=no --https-only", "", ("--ssl=no", "--https-only")), ("файла нет", "", ("--ssl", "--sslcert", "/нет", "--sslkey", "/нет"))):
+                             ("--https-only без --ssl", "", ("--https-only",)), ("--ssl=no --https-only", "", ("--ssl=no", "--https-only")), ("файла нет", "", ("--ssl", "--sslcert", "/нет", "--sslkey", "/нет"))):
         s = Run(binary, conf, *args); c = s.code(); ok(name + ": сервер не запускается и объясняет", c not in (0, "работает") and ("HTTPS" in s.text() or "--ssl" in s.text()), (c, s.text()[-400:])); s.stop()
+    s = Run(binary, CONF + "only = дa\n"); s.up(tls=False); ok("only с опечаткой: действует обычное no, обычный порт открыт", "[https] only" in s.text(), s.text()[-400:]); s.stop()
     s = Run(binary, CONF + "only =\n"); s.up(tls=False); ok("пустое only, порт занят: обычный порт работает", True); s.stop()
     s = Run(binary, CONF, "--ssl=no", "--https-only=no"); s.up(tls=False); ok("--ssl=no выключает", ask("GET", "/ssl/status", tls=False)[0] == 404); s.stop()
     s = Run(binary, CONF); s.up(tls=False); ok("просто включённый в файле, порт занят: обычный порт работает", ask("GET", "/echo", tls=False)[0] == 200); s.stop(); busy.close()

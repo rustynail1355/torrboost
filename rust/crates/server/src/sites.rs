@@ -195,18 +195,8 @@ fn span(s: &str) -> Option<(IpAddr, IpAddr)> {
 
 /// Сайт из списка: `example.com`, `http://example.com/`, `пример.рф`. Поддомены входят сами, `*` не нужна.
 fn rule(s: &str) -> Option<String> {
-    let at = match s.split_once("://") {
-        Some((scheme, rest)) if ["http", "https"].iter().any(|s| s.eq_ignore_ascii_case(scheme)) => rest.strip_suffix('/').unwrap_or(rest),
-        Some(_) => return None,
-        None => s,
-    };
-    if at.contains(['/', '?', '#', '@', '*']) {
-        return None;
-    }
-    let name = tidy(host(at))?;
-    let word = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-');
-    let fits = |l: &str| word(l) && l.chars().all(|c| c.is_alphanumeric() || c == '-');
-    (name.parse::<IpAddr>().is_ok() || name.split('.').all(fits)).then_some(name)
+    let name = tidy(ts_conf::site(s)?)?;
+    (name.parse::<IpAddr>().is_ok() || name.split('.').all(|l| l.len() <= 63)).then_some(name)
 }
 
 /// Имя сайта из `Referer` или `Origin`.

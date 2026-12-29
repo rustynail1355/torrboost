@@ -1,38 +1,23 @@
 //! Тексты на двух языках и запись чисел, как у TorrServer.
 
-use crate::{en, ru};
+pub use ts_lang::fill;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Lang {
-    #[default]
-    Ru,
-    En,
+/// Код языка: `ru`, `en` и любой, для которого есть файл в `lang`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lang(pub &'static str);
+
+pub const RU: Lang = Lang("ru");
+
+impl Lang {
+    /// Как его пишут в команде `/lang`.
+    pub fn find(name: &str) -> Option<Lang> {
+        let name = if name.to_lowercase() == "ру" { "ru" } else { name };
+        ts_lang::NAMES.iter().find(|(c, _)| c.eq_ignore_ascii_case(name)).map(|(c, _)| Lang(c))
+    }
 }
 
 pub fn tr(lang: Lang, key: &'static str) -> &'static str {
-    let find = |all: &[(&str, &'static str)]| all.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
-    let own = if lang == Lang::En { find(en::TEXTS) } else { None };
-    own.or_else(|| find(ru::TEXTS)).unwrap_or(key)
-}
-
-/// Ставит значения на место `%s`, `%d`, `%v` по порядку.
-pub fn fill(text: &str, with: &[&str]) -> String {
-    let (mut out, mut rest, mut with) = (String::new(), text, with.iter());
-    while let Some(i) = rest.find('%') {
-        out += &rest[..i];
-        let known = matches!(rest.as_bytes().get(i + 1), Some(b's' | b'd' | b'v'));
-        match with.next().filter(|_| known) {
-            Some(v) => {
-                out += v;
-                rest = &rest[i + 2..];
-            }
-            None => {
-                out.push('%');
-                rest = &rest[i + 1..];
-            }
-        }
-    }
-    out + rest
+    ts_lang::text(ts_lang::BOT, lang.0, key)
 }
 
 /// Чужой текст внутри сообщения с разметкой.
@@ -69,17 +54,6 @@ pub fn size(n: u64) -> String {
 mod tests {
     use super::*;
 
-    /// Оба языка знают одно и то же, и мест для значений в них поровну.
-    #[test]
-    fn every_text_is_there() {
-        let keys = |t: &[(&'static str, &str)]| t.iter().map(|(k, _)| *k).collect::<Vec<_>>();
-        assert_eq!(keys(ru::TEXTS), keys(en::TEXTS));
-        for ((k, a), (_, b)) in ru::TEXTS.iter().zip(en::TEXTS) {
-            let places = |s: &str| s.matches('%').count();
-            assert_eq!(places(a), places(b), "{k}");
-        }
-    }
-
     #[test]
     fn numbers_and_places() {
         for (n, s) in [
@@ -94,8 +68,6 @@ mod tests {
         ] {
             assert_eq!(size(n), s);
         }
-        assert_eq!(fill("a %s b %d %s", &["%d", "2"]), "a %d b 2 %s");
-        assert_eq!(fill("100%", &["x"]), "100%");
         assert_eq!((cut("абв", 3), cut("абвг", 3)), ("абв".into(), "аб…".into()));
         assert_eq!((cut("😀😀", 4), cut("😀😀😀", 5), cut("😀😀😀", 4)), ("😀😀".into(), "😀😀…".into(), "😀…".into()));
         assert_eq!(escape("<a href=\"x\">&"), "&lt;a href=&quot;x&quot;&gt;&amp;");

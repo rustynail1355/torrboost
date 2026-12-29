@@ -23,6 +23,7 @@ mod cipher;
 mod dial;
 mod disk;
 mod find;
+mod keep;
 mod limit;
 mod link;
 mod list;
@@ -49,6 +50,6 @@ mod utp;
 #[cfg(test)]
 mod tests;
 
-pub use api::{refusal, start, torrent_file};
+pub use api::{files, on_disk, refusal, start, torrent_file};
 pub use find::home;
 pub use link::link;

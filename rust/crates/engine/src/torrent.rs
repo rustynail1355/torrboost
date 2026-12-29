@@ -183,6 +183,16 @@ pub struct Layout {
     pub total: u64,
 }
 
+/// По этим концам имён узнаём серии.
+const VIDEO: [&str; 15] = ["mkv", "mp4", "avi", "m4v", "ts", "m2ts", "mts", "mov", "webm", "wmv", "mpg", "mpeg", "vob", "flv", "ogm"];
+
+/// Следующая серия после видео, которое лежит в `film`: начало и длина. Пробники и отрывки не в счёт.
+pub fn next_episode(files: &[FileInfo], film: (u64, u64)) -> Option<(u64, u64)> {
+    let video = |f: &FileInfo| f.path.rsplit_once('.').is_some_and(|(_, e)| VIDEO.iter().any(|v| e.eq_ignore_ascii_case(v)));
+    let i = files.iter().position(|f| (f.off, f.off + f.len) == film && video(f))?;
+    files[i + 1..].iter().find(|f| video(f) && f.len >= files[i].len / 10).map(|f| (f.off, f.len))
+}
+
 impl Layout {
     /// Раздача без описания (magnet, пока его не прислали) — один пустой кусок: сеть работает, качать нечего.
     pub fn empty(name: String) -> Layout {

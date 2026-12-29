@@ -91,7 +91,7 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 
 pub fn complain(e: &str) {
     if SHOWN.load(Acquire) {
-        tray::alert(NAME, e);
+        tray::alert(NAME, &ts_lang::error(ts_lang::pick(&tray::language()), e));
     }
 }
 
@@ -103,29 +103,31 @@ fn command(exe: &Path, dir: &Path) -> Option<String> {
     Some(format!("\"{exe}\" --tray --path \"{dir}{dot}\""))
 }
 
-fn view(now: &Now, ru: bool, auto: bool) -> View {
-    let say = |r: &str, e: &str| if ru { r } else { e }.to_string();
+fn view(now: &Now, lang: &str, auto: bool) -> View {
+    let say = |key| say(lang, key).to_string();
     let item = |id, text, enabled| Item { id, text, enabled, checked: false };
     let (state, works) = match now {
-        Now::Busy => (say("подождите…", "please wait…"), false),
+        Now::Busy => (say("wait"), false),
         Now::Works(url) => (url.clone(), true),
-        Now::Rests => (say("остановлен", "stopped"), false),
+        Now::Rests => (say("stopped"), false),
     };
     let switch = match now {
-        Now::Rests => item(START, say("Запустить сервер", "Start the server"), true),
-        _ => item(STOP, say("Остановить сервер", "Stop the server"), works),
+        Now::Rests => item(START, say("start"), true),
+        _ => item(STOP, say("stop"), works),
     };
     let items = vec![
-        item(PAGE, say("Открыть страницу", "Open the web page"), works),
+        item(PAGE, say("open"), works),
         switch,
         Item::default(),
-        Item {
-            checked: auto, ..item(AUTO, say("Запускать при входе в Windows", "Start when I sign in to Windows"), true)
-        },
+        Item { checked: auto, ..item(AUTO, say("auto"), true) },
         Item::default(),
-        item(QUIT, say("Выйти", "Exit"), true),
+        item(QUIT, say("exit"), true),
     ];
     View { tip: format!("{NAME}: {state}"), items }
+}
+
+fn say(lang: &str, key: &'static str) -> &'static str {
+    ts_lang::text(ts_lang::WINDOWS, lang, key)
 }
 
 /// Показывает значок и отпускает чёрное окно. `Ok(None)` — сервер с этой папкой уже запущен, его страница открыта.
@@ -140,9 +142,9 @@ pub fn show(dir: &Path, plain: bool, tx: &Sender<Exit>) -> Result<Option<Icon>, 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let command = command(&exe, &dir).ok_or("в пути к программе или папке знаки не из Unicode")?;
     let shared = Arc::new(Shared { now: Mutex::new(Now::Busy), rest: AtomicBool::new(false), page: AtomicBool::new(false) });
-    let ru = tray::russian();
+    let lang = ts_lang::pick(&tray::language());
     let (s, c) = (shared.clone(), command.clone());
-    let look = move || view(&s.now().clone(), ru, tray::autostart(NAME, &c));
+    let look = move || view(&s.now().clone(), lang, tray::autostart(NAME, &c));
     let (s, tx) = (shared.clone(), tx.clone());
     let act = move |id| match id {
         PAGE => {
@@ -159,7 +161,7 @@ pub fn show(dir: &Path, plain: bool, tx: &Sender<Exit>) -> Result<Option<Icon>, 
             let _ = tx.send(Exit::Restart);
         }
         AUTO => {
-            if let Err(e) = switch(&command, plain, ru) {
+            if let Err(e) = switch(&command, plain, lang) {
                 log!("Автозапуск не изменён: {e}");
                 tray::alert(NAME, &e);
             }
@@ -177,16 +179,12 @@ pub fn show(dir: &Path, plain: bool, tx: &Sender<Exit>) -> Result<Option<Icon>, 
 }
 
 /// Включает или выключает автозапуск.
-fn switch(command: &str, plain: bool, ru: bool) -> Result<(), String> {
+fn switch(command: &str, plain: bool, lang: &str) -> Result<(), String> {
     let on = !tray::autostart(NAME, command);
     if on && !plain {
-        let (r, e) = (
-            "Сервер запущен с ключами или переменными TS_*, автозапуск их не запомнит. Впишите эти настройки в torrserver.conf, запустите сервер без них и включите автозапуск снова.",
-            "The server was started with options or TS_* variables, and automatic start would not keep them. Put these settings in torrserver.conf, start the server without them and turn automatic start on again.",
-        );
-        return Err(if ru { r } else { e }.into());
+        return Err(say(lang, "keys").into());
     }
-    tray::set_autostart(NAME, on.then_some(command)).map_err(|e| e.to_string())?;
+    tray::set_autostart(NAME, on.then_some(command)).map_err(|e| ts_lang::error(lang, &e.to_string()))?;
     log!("Запуск при входе в Windows {}", if on { "включён" } else { "выключен" });
     Ok(())
 }
@@ -249,7 +247,7 @@ mod tests {
             move || sh.wait(&rx)
         });
         sh.leave();
-        tx.send(Exit::Stop).unwrap();
+        let _ = tx.send(Exit::Stop); // поток мог уже выйти сам и закрыть канал
         assert!(!t.join().unwrap());
         // программу запустили ещё раз
         let (tx, rx) = channel();
@@ -264,12 +262,12 @@ mod tests {
     /// Чего сейчас сделать нельзя, выбрать нельзя; выйти можно всегда.
     #[test]
     fn menu_follows_the_server() {
-        let ids = |n: &Now| view(n, true, false).items.iter().filter(|i| i.enabled).map(|i| i.id).collect::<Vec<_>>();
+        let ids = |n: &Now| view(n, "ru", false).items.iter().filter(|i| i.enabled).map(|i| i.id).collect::<Vec<_>>();
         assert_eq!(ids(&Now::Works("http://127.0.0.1:8090/".into())), [PAGE, STOP, AUTO, QUIT]);
         assert_eq!(ids(&Now::Rests), [START, AUTO, QUIT]);
         assert_eq!(ids(&Now::Busy), [AUTO, QUIT]);
-        for (ru, auto) in [(true, true), (false, false)] {
-            let v = view(&Now::Rests, ru, auto);
+        for (lang, auto) in [("ru", true), ("en", false)] {
+            let v = view(&Now::Rests, lang, auto);
             assert!(v.items[0].id == PAGE && v.items.iter().any(|i| i.checked) == auto);
         }
     }

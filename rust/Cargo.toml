@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "3.1.0"
+version = "3.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -26,6 +26,7 @@ ts-modules = { path = "crates/modules", default-features = false }
 ts-engine = { path = "crates/engine" }
 ts-feed = { path = "crates/feed" }
 ts-lan = { path = "crates/lan" }
+ts-lang = { path = "crates/lang" }
 ts-tree = { path = "crates/tree" }
 ts-mod-api-docs = { path = "crates/mod-api-docs" }
 ts-mod-discovery = { path = "crates/mod-discovery" }

@@ -10,7 +10,7 @@ use std::time::Duration;
 use ts_contract as api;
 
 /// Больше этой доли памяти кэш не займёт, что бы ни стояло в настройках.
-const RAM_SHARE: f64 = 0.8;
+const RAM_SHARE: f64 = 0.6;
 
 /// Без своей настройки предзагрузка не больше этого: половина кэша в 500 МБ качалась бы на 100 Мбит/с 22 секунды.
 const PRELOAD: f64 = (32 << 20) as f64;
@@ -33,10 +33,6 @@ pub struct Values {
     sets: BTreeMap<String, BTreeMap<String, String>>,
     /// Доля предзагрузки — та, что стоит сама, её никто не выбирал.
     usual_preload: bool,
-    /// Прокси вписан с ошибкой: выходить в сеть напрямую нельзя.
-    lost_proxy: bool,
-    /// Адрес для пиров вписан с ошибкой: какой имели в виду, неизвестно, а качать мимо него нельзя.
-    lost_listen: bool,
     /// Тот же набор для `/settings`.
     pub old: Old,
 }
@@ -54,11 +50,6 @@ pub fn merge(base: &Old, conf: &Conf, temp: &Old, ram: Option<u64>) -> Old {
             m.insert(field.to_string(), (*on).into());
         }
     }
-    let no_path = old::yes(&m, "UseDisk") && old::text(&m, "TorrentsSavePath").is_empty();
-    if conf.cache_lost || no_path {
-        m.insert("UseDisk".into(), false.into());
-        m.insert("CacheSize".into(), old::CACHE.into());
-    }
     m.extend(temp.clone());
     if old::text(&m, "TorrentsSavePath").is_empty() {
         m.insert("UseDisk".into(), false.into());
@@ -74,9 +65,6 @@ pub fn merge(base: &Old, conf: &Conf, temp: &Old, ram: Option<u64>) -> Old {
 pub fn governed(conf: &Conf) -> Vec<&'static str> {
     let mut out: Vec<_> = KEYS.iter().zip(&conf.set).filter(|(_, l)| l.is_some()).filter_map(|(k, _)| k.field_name()).collect();
     out.extend(SWITCHES.iter().filter(|(id, _)| conf.modules.contains_key(*id)).map(|(_, f)| f));
-    if conf.cache_lost {
-        out.extend(["UseDisk", "CacheSize"]);
-    }
     out
 }
 
@@ -108,11 +96,6 @@ impl Values {
         if let Some(Val::Text(p)) = find("network.proxy").map(|i| &mut vals[i]) {
             *p = secrets.join_proxy(p);
         }
-        let bad = |name: &str| {
-            find(name).is_some_and(|i| flags.get(i).is_none_or(|f| f.is_none()) && conf.set[i].as_ref().is_some_and(|l| l.bad))
-        };
-        let given = find("network.proxy").is_some_and(|i| !matches!(&vals[i], Val::Text(p) if p.is_empty()));
-        let lost_proxy = bad("network.proxy") || given && bad("network.proxy_mode");
         let switched = |id: &str| SWITCHES.iter().find(|(m, _)| *m == id).map(|(_, f)| old::yes(&all, f));
         let usual_on = |m: &ModuleKeys| if m.id == "password" { password_on(conf, secrets) } else { m.default };
         let modules =
@@ -144,17 +127,7 @@ impl Values {
                 && flags.get(i).is_none_or(|f| f.is_none())
                 && matches!((&vals[i], usual(i)), (Val::Num(a), Val::Num(b)) if *a == b)
         });
-        Values {
-            usual_preload,
-            dir: dir.into(),
-            vals,
-            rules: conf.rules.clone(),
-            modules,
-            sets,
-            lost_proxy,
-            lost_listen: bad("network.listen") && find("network.listen").and_then(|i| conf.set[i].as_ref()).is_some_and(|l| l.lost),
-            old: all,
-        }
+        Values { usual_preload, dir: dir.into(), vals, rules: conf.rules.clone(), modules, sets, old: all }
     }
 
     /// Ключи запуска для модулей: они главнее файла.
@@ -220,11 +193,6 @@ impl Values {
         self.sets.get(id).cloned().unwrap_or_default()
     }
 
-    /// Качалку запускать нельзя: в `[network] listen` ошибка, и она слушала бы все адреса.
-    pub fn lost_listen(&self) -> bool {
-        self.lost_listen
-    }
-
     /// Настройки качалки. `own_port` ставит тот, кто открывает порт.
     pub fn engine(&self) -> api::Settings {
         let (n, y, t) = (|k: &str| self.num(k), |k: &str| self.yes(k), |k: &str| self.time(k));
@@ -236,6 +204,7 @@ impl Values {
             cache_dir: (self.text("cache.place") == "disk").then(|| self.text("cache.path").into()),
             cache_size: n("cache.size") as u64,
             read_ahead: (n("cache.ahead") * 100.).round() as u8,
+            next_episode: n("cache.next_episode") as u64,
             clear_on_stop: y("cache.clear_on_stop"),
             peers_file: y("known_peers.save").then(|| self.dir.join("peers.txt")),
             blocklist: Some(self.dir.join("blocklist")),
@@ -245,6 +214,7 @@ impl Values {
             connections: n("peers.connections") as usize,
             down_limit: n("speed.max") as u64,
             up_limit: n("speed.upload") as u64,
+            load_limit: n("download.max") as u64,
             pace: (!self.rules.is_empty()).then(|| api::Pace {
                 rules: self.rules.clone(),
                 smooth: t("speed.smooth"),
@@ -278,18 +248,14 @@ impl Values {
                 url => api::TrackersList::Url(url.into()),
             },
             trackers_refresh: t("trackers.refresh"),
-            // Пустой адрес качалка не примет и в сеть не выйдет.
-            proxy: Some(if self.lost_proxy { "" } else { self.text("network.proxy") }).filter(|p| self.lost_proxy || !p.is_empty()).map(
-                |p| api::Proxy {
-                    url: p.into(),
-                    mode: match self.text("network.proxy_mode") {
-                        _ if self.lost_proxy => api::ProxyMode::All,
-                        "peers" => api::ProxyMode::Peers,
-                        "full" => api::ProxyMode::All,
-                        _ => api::ProxyMode::Trackers,
-                    },
+            proxy: Some(self.text("network.proxy")).filter(|p| !p.is_empty()).map(|p| api::Proxy {
+                url: p.into(),
+                mode: match self.text("network.proxy_mode") {
+                    "peers" => api::ProxyMode::Peers,
+                    "full" => api::ProxyMode::All,
+                    _ => api::ProxyMode::Trackers,
                 },
-            ),
+            }),
             public_ipv4: public("network.public_ipv4"),
             public_ipv6: public("network.public_ipv6"),
             dns: match self.list("network.dns") {

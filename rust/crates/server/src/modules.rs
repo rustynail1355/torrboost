@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn page_explains_everything() {
         let c = ts_conf::Config::open(std::path::Path::new("нет такой папки"), &[]).unwrap().0;
-        let page: Value = serde_json::from_str(include_str!("../../modules/page/ru.json")).unwrap();
+        let page: Value = serde_json::from_str(ts_lang::page("ru")).unwrap();
         let told = |part: &str, k: &str| (0..2).all(|i| page[part][k][i].as_str().is_some_and(|s| !s.is_empty()));
         for it in c.items() {
             assert!(told("s", &it.key), "нет подсказки у {}", it.key);

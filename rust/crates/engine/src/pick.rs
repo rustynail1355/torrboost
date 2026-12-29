@@ -51,6 +51,18 @@ pub struct Pick {
     /// спрашивают его по разу на пира. `stale` — кусок скачан или потерян, составить заново.
     near: Vec<usize>,
     stale: bool,
+    /// Куски, которые скачиваем в файлы, по порядку: от первого до следующего за последним.
+    later: Vec<(usize, usize)>,
+    /// Из них ближние недокачанные, не больше `far_room`; `far_skip` — столько первых уже скачано.
+    far: Vec<usize>,
+    far_room: usize,
+    far_skip: usize,
+    /// Первые столько отрезков `later` — для просмотра, предел скачивания их не касается.
+    pub lead: usize,
+    /// Столько блоков разрешает предел скачивания.
+    pub far_left: usize,
+    /// Просмотру сейчас ничего не нужно: можно качать и `later`.
+    pub idle: bool,
     /// (кусок, адрес): не просить, пока спор о том, кто портит, не решён.
     pub avoid: HashSet<(u32, IpAddr)>,
     /// Кусок целиком поручен одному адресу: остальных, и пришедших позже, о нём не просим.
@@ -74,6 +86,13 @@ impl Pick {
             skip: 0,
             near: vec![],
             stale: true,
+            later: vec![],
+            far: vec![],
+            far_room: 0,
+            far_skip: 0,
+            lead: 0,
+            far_left: usize::MAX,
+            idle: false,
             avoid: HashSet::new(),
             only: HashMap::new(),
             blocks: piece_len.div_ceil(BLOCK),
@@ -114,6 +133,33 @@ impl Pick {
         (self.skip, self.stale) = (0, true);
     }
 
+    /// Что скачивать, когда плеерам ничего не нужно, и сколько кусков начинать сразу.
+    pub fn set_later(&mut self, v: Vec<(usize, usize)>, lead: usize, room: usize) {
+        self.lead = lead;
+        (self.later, self.far_room, self.far_skip, self.stale) = (v, room, 0, true);
+    }
+
+    /// Скачиваем в файлы, и сейчас это можно.
+    pub fn loading(&self) -> bool {
+        self.idle && !self.later.is_empty()
+    }
+
+    /// Недокачанные куски, которые скачиваем в файлы.
+    fn lack(&self) -> impl Iterator<Item = usize> + '_ {
+        let all = self.later.iter().flat_map(|r| r.0..r.1).skip(self.far_skip);
+        all.filter(|p| self.missing(*p))
+    }
+
+    /// О куске есть кому просить: его держит окно или его скачиваем в файлы.
+    pub fn wanted(&self, p: usize) -> bool {
+        self.held(p) || self.loading() && self.later.iter().any(|r| (r.0..r.1).contains(&p))
+    }
+
+    /// Есть ли у пира хоть что-то нужное.
+    pub fn useful(&self, have: &[u64]) -> bool {
+        self.window(usize::MAX).any(|p| bit(have, p)) || self.loading() && self.lack().any(|p| bit(have, p))
+    }
+
     /// Кусок уже есть.
     pub fn have(&mut self, p: usize) {
         self.pieces[p] = Piece::Done;
@@ -141,9 +187,9 @@ impl Pick {
         all.filter(|&p| self.missing(p)).take(n)
     }
 
-    /// Впереди всех плееров всё скачано.
+    /// Впереди всех плееров всё скачано, и в файлы качать нечего.
     pub fn full(&self) -> bool {
-        self.window(1).next().is_none()
+        self.window(1).next().is_none() && !(self.loading() && self.lack().next().is_some())
     }
 
     /// Передвинуть начало перебора за уже скачанное и составить список ближних кусков.
@@ -159,11 +205,18 @@ impl Pick {
         near.clear();
         near.extend(self.window(LOADING));
         self.near = near;
+        let mut far = std::mem::take(&mut self.far);
+        far.clear();
+        if !self.later.is_empty() {
+            self.far_skip += self.later.iter().flat_map(|r| r.0..r.1).skip(self.far_skip).take_while(|p| !self.missing(*p)).count();
+            far.extend(self.lack().take(self.far_room));
+        }
+        self.far = far;
     }
 
     /// Кусок придётся качать заново. Возвращает, кто прислал блоки, если он был собран.
     pub fn lose(&mut self, p: usize) -> Vec<IpAddr> {
-        (self.skip, self.stale) = (0, true);
+        (self.skip, self.far_skip, self.stale) = (0, 0, true);
         match std::mem::replace(&mut self.pieces[p], Piece::Missing) {
             Piece::Written(f) => f,
             _ => vec![],
@@ -202,7 +255,7 @@ impl Pick {
         let was = q.len();
         for &p in scarce {
             if bit(w.have, p) && self.missing(p) {
-                self.take_from(p, w.ip, w.n.saturating_sub(q.len() - was), w.now, q);
+                self.take_from(p, w.ip, w.n.saturating_sub(q.len() - was), w.now, true, q);
             }
         }
         self.settle();
@@ -212,23 +265,41 @@ impl Pick {
                 break;
             }
             if bit(w.have, p) && self.missing(p) {
-                self.take_from(p, w.ip, w.n - (q.len() - was), w.now, q);
+                self.take_from(p, w.ip, w.n - (q.len() - was), w.now, true, q);
+            }
+        }
+        // Скачивание не спешит: пока есть блоки, которых не просили ни у кого, второй раз те же не просим.
+        for again in [false, true] {
+            for i in 0..if self.loading() && (self.far_left > 0 || self.lead > 0) { self.far.len() } else { 0 } {
+                let p = self.far[i];
+                if q.len() - was >= w.n {
+                    break;
+                }
+                if bit(w.have, p) && self.missing(p) {
+                    let (free, had) = (self.later[..self.lead].iter().any(|r| (r.0..r.1).contains(&p)), q.len());
+                    let n = (w.n - (had - was)).min(if free { usize::MAX } else { self.far_left });
+                    self.take_from(p, w.ip, n, w.now, again, q);
+                    if !free {
+                        self.far_left -= q.len() - had;
+                    }
+                }
             }
         }
         q.len() - was
     }
 
-    fn take_from(&mut self, p: usize, ip: IpAddr, mut n: usize, now: u64, q: &mut VecDeque<Req>) {
+    /// `again` — и то, что уже просили у другого, а он не прислал вовремя.
+    fn take_from(&mut self, p: usize, ip: IpAddr, mut n: usize, now: u64, again: bool, q: &mut VecDeque<Req>) {
         if n == 0 || !self.allows(p as u32, ip) {
             return;
         }
         let repeat = self.repeat;
         let Some(o) = self.open(p) else { return };
-        if o.nfree + o.nagain == 0 {
+        if o.nfree + if again { o.nagain } else { 0 } == 0 {
             return;
         }
         for w in 0..o.free.len() {
-            let mut m = o.free[w] | o.again[w];
+            let mut m = o.free[w] | if again { o.again[w] } else { 0 };
             while n > 0 && m != 0 {
                 let b = m.trailing_zeros() as usize;
                 m &= m - 1;

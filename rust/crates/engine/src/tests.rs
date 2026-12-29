@@ -84,6 +84,7 @@ fn settings(dir: &Path) -> Settings {
         cache_dir: Some(dir.into()),
         cache_size: 64 << 20,
         read_ahead: 90,
+        next_episode: 0,
         peers_file: Some(dir.join("peers.txt")),
         port: free_port(),
         own_port: 1,
@@ -114,8 +115,9 @@ fn seed(dir: &Path, films: &[&(Source, Vec<u8>, [usize; 2])], tune: impl Fn(&mut
     tune(&mut set);
     let e = launch(&set, |n| n.w.generous = true).unwrap();
     films.iter().for_each(|f| e.add(f.0.clone()).unwrap());
-    // Ответ приходит из потока сети, значит, раздачи он уже взял: раньше этого звонок к ним оборвут.
-    films.iter().for_each(|f| wait("раздающий готов", || e.peers(f.0.hash).is_some()));
+    // Поток диска прочёл, что в раздачах есть: раньше ответили бы «пока пусто».
+    let ready = |f: &(Source, Vec<u8>, [usize; 2])| e.cache(f.0.hash).is_some_and(|c| c.list.len() == c.pieces as usize);
+    films.iter().for_each(|f| wait("раздающий готов", || ready(f)));
     (e, (Ipv4Addr::LOCALHOST, set.port).into())
 }
 
@@ -240,6 +242,50 @@ fn two_torrents_two_players_close_and_restart() {
     let e = launch(&set, |_| {}).unwrap();
     e.add(g.0.clone()).unwrap();
     assert!(read(&*e, g.0.hash, 1, 0, false) == g.1[..g.2[0]]);
+}
+
+/// Диск закрытой раздачи занят: сеть отвечает остальным, а та же раздача, открытая снова, дожидается его и видит свой кэш.
+#[test]
+fn a_busy_disk_does_not_hold_the_network() {
+    let a = Dir::new("busy-disk");
+    let (f, g) = (film(60), film(61));
+    let (e, _) = seed(&a.0, &[&f, &g], |_| {});
+    let hold = crate::disk::hold(f.0.hash.0);
+    let mut r = e.open(f.0.hash, 1, ReadOptions { unverified: false }).unwrap();
+    assert!(r.next(0, 1000, Duration::from_secs(5)).unwrap().is_some());
+    let began = Instant::now();
+    e.close(f.0.hash, false).unwrap();
+    e.add(f.0.clone()).unwrap();
+    assert!(e.peers(g.0.hash).is_some() && e.peers(f.0.hash).is_some(), "сеть отвечает");
+    assert!(began.elapsed() < Duration::from_secs(1));
+    let mut r = e.open(f.0.hash, 1, ReadOptions { unverified: false }).unwrap();
+    assert!(r.next(0, 1000, Duration::from_millis(300)).unwrap().is_none(), "прежний поток диска ещё не закончил");
+    drop(hold);
+    assert!(r.next(0, 1000, Duration::from_secs(5)).unwrap().is_some(), "кэш на месте: качать не у кого");
+}
+
+/// Раздачу стирают, диск ещё занят, а поток сети упал и поднялся: открытая заново раздача ждёт конца уборки.
+#[test]
+fn erasing_outlives_a_fallen_network() {
+    let (a, b) = (Dir::new("late-fall-a"), Dir::new("late-fall-b"));
+    let (f, g) = (film(62), film(63));
+    let (_s, addr) = seed(&a.0, &[&f, &g], |_| {});
+    let e = launch(&settings(&b.0), |_| {}).unwrap();
+    let add = |x: &(Source, Vec<u8>, [usize; 2])| e.add(Source { peers: vec![addr], ..x.0.clone() }).unwrap();
+    add(&f);
+    add(&g);
+    assert!(read(&*e, f.0.hash, 2, 0, false) == f.1[f.2[0]..]);
+    let hold = crate::disk::hold(f.0.hash.0);
+    e.close(f.0.hash, true).unwrap();
+    crate::disk::lock(&FALLS).push((e.port(), g.0.hash.0, "сеть"));
+    wait("сеть упала", || e.get(g.0.hash).is_none());
+    add(&f);
+    let mut r = e.open(f.0.hash, 2, ReadOptions { unverified: false }).unwrap();
+    assert!(r.next(0, 1000, Duration::from_millis(300)).unwrap().is_none(), "папку ещё стирают");
+    drop((r, hold));
+    assert!(read(&*e, f.0.hash, 2, 0, false) == f.1[f.2[0]..]);
+    let dir = b.0.join(f.0.hash.to_string());
+    assert!(std::fs::read_dir(&dir).is_ok_and(|d| d.count() > 0), "новый кэш на месте");
 }
 
 #[test]
@@ -1253,6 +1299,8 @@ fn one_frozen_utp_peer_stays_until_all_are_silent() {
         let _ = r.next(0, 1 << 20, Duration::from_millis(50));
         here(one) && here(two)
     });
+    let both = ts_contract::Origins { known: 2, met: 2, active: 2 };
+    wait("оба из ссылки", || e.get(f.0.hash).unwrap().stats.origins[ts_contract::Origin::Link as usize] == both);
     std::thread::sleep(Duration::from_secs(1));
     stop[0].store(true, Relaxed);
     let began = Instant::now();
@@ -1295,6 +1343,8 @@ fn a_silent_living_peer_keeps_its_first_connection() {
         assert!(n > 0, "первое соединение закрыли");
     }
     assert_eq!(e.peers(f.0.hash).unwrap().len(), 1);
+    let came = e.get(f.0.hash).unwrap().stats.origins[ts_contract::Origin::Incoming as usize];
+    assert_eq!((came.met, came.active), (1, 1), "девять звонков одного пира");
 }
 
 /// Пир помолчал и сам положил трубку: дорога цела, и перезваниваем как обычно, а не тут же.
@@ -2011,4 +2061,495 @@ fn without_an_address_the_system_chooses() {
         let got = callers(Ipv4Addr::LOCALHOST, 20, |s| s.listen = ip.map(|ip| (ip, s.port).into()), |_| {});
         assert!(got.iter().all(|l| !l.is_empty() && l.iter().all(|a| *a == Ipv4Addr::LOCALHOST)), "{ip:?}: {got:?}");
     }
+}
+
+fn keep(dir: &Path, files: &[usize]) -> Keep {
+    let name = |n: usize| dir.join("film").join(["a.mkv", "b.mkv"][n - 1]);
+    let files = files.iter().map(|n| KeepFile { file: *n, path: name(*n) }).collect();
+    Keep { files, gone: vec![], part: true, root: dir.into(), edges: dir.join(".edges"), map: dir.join("map") }
+}
+
+fn downloaded(e: &dyn Engine, h: Hash, files: usize) -> bool {
+    e.kept(h).is_some_and(|k| k.ready && k.files.len() == files && k.files.iter().all(|f| f.1))
+}
+
+/// Один файл из двух: качается без плеера, места в кэше не занимает, после перезапуска играет и раздаётся без сети.
+#[test]
+fn files_are_downloaded_played_and_given() {
+    for memory in [false, true] {
+        let (a, b, c) = (Dir::new("keep-a"), Dir::new("keep-b"), Dir::new("keep-c"));
+        let f = film(70);
+        let h = f.0.hash;
+        let (s, addr) = seed(&a.0, &[&f], |_| {});
+        let mut set = settings(&b.0.join("cache"));
+        std::fs::create_dir_all(b.0.join("cache")).unwrap();
+        if memory {
+            set.cache_dir = None;
+        }
+        let e = launch(&set, |_| {}).unwrap();
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        e.keep(h, &keep(&b.0, &[2])).unwrap();
+        e.load(h, Load::Download).unwrap();
+        wait("файл скачан", || downloaded(&*e, h, 1));
+        assert!(std::fs::read(b.0.join("film/b.mkv")).unwrap() == f.1[f.2[0]..]);
+        assert!(!b.0.join("film/a.mkv.part").exists() && !b.0.join("film/b.mkv.part").exists());
+        assert_eq!(e.get(h).unwrap().stats.loaded, 0, "в кэше его нет");
+        // Второй файл выбрали позже: прежний цел, общий кусок на месте.
+        e.keep(h, &keep(&b.0, &[2, 1])).unwrap();
+        wait("скачаны оба", || downloaded(&*e, h, 2));
+        assert!(std::fs::read(b.0.join("film/a.mkv")).unwrap() == f.1[..f.2[0]]);
+        assert!(std::fs::read(b.0.join("film/b.mkv")).unwrap() == f.1[f.2[0]..]);
+        assert!(e.keep(h, &keep(&b.0, &[1])).is_err(), "о лишнем файле не сказано");
+        e.stop();
+        s.stop();
+
+        let e = launch(&set, |_| {}).unwrap();
+        e.add(f.0.clone()).unwrap();
+        e.keep(h, &keep(&b.0, &[1, 2])).unwrap();
+        e.load(h, Load::Seed).unwrap();
+        wait("всё нашлось", || downloaded(&*e, h, 2));
+        assert!(read(&*e, h, 1, 0, false) == f.1[..f.2[0]] && read(&*e, h, 2, 5, true) == f.1[f.2[0] + 5..]);
+        let to = launch(&settings(&c.0), |_| {}).unwrap();
+        to.add(Source { peers: vec![(Ipv4Addr::LOCALHOST, set.port).into()], ..f.0.clone() }).unwrap();
+        assert!(read(&*to, h, 1, 0, false) == f.1[..f.2[0]], "отдаём из файлов");
+        wait("отданное посчитано", || e.get(h).unwrap().stats.written_data >= f.2[0] as u64);
+    }
+}
+
+/// Скачанное испортили, унесли, вернули: порча качается заново, пропажа — остановка, а не закачка с начала.
+#[test]
+fn spoiled_and_missing_files_are_noticed() {
+    let (a, b) = (Dir::new("keep-bad-a"), Dir::new("keep-bad-b"));
+    let f = film(71);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    let open = |e: &dyn Engine| {
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        e.keep(h, &keep(&b.0, &[1])).unwrap();
+        e.load(h, Load::Download).unwrap();
+    };
+    // Начало уже в кэше: из сети второй раз не качается, а переносится.
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    assert!(read(&*e, h, 1, 0, false) == f.1[..f.2[0]]);
+    std::thread::sleep(Duration::from_millis(400)); // счётчики обновляются четыре раза в секунду
+    let was = e.get(h).unwrap().stats.read_useful;
+    open(&*e);
+    wait("перенесён", || downloaded(&*e, h, 1));
+    assert!(e.get(h).unwrap().stats.read_useful <= was + PIECE as u64);
+    let path = b.0.join("film/a.mkv");
+    assert!(std::fs::read(&path).unwrap() == f.1[..f.2[0]]);
+    let mut spoiled = f.1[..f.2[0]].to_vec();
+    spoiled[700_000] ^= 1;
+    std::fs::write(&path, &spoiled).unwrap();
+    e.recheck(h).unwrap();
+    wait("порча исправлена", || std::fs::read(&path).unwrap() == f.1[..f.2[0]]);
+    e.close(h, false).unwrap();
+    let away = b.0.join("away.mkv");
+    std::fs::rename(&path, &away).unwrap();
+    open(&*e);
+    wait("пропажа замечена", || matches!(e.kept(h).and_then(|k| k.trouble), Some(KeepTrouble::Missing(_))));
+    assert!(!path.with_extension("mkv.part").exists());
+    assert!(read(&*e, h, 1, 0, false) == f.1[..f.2[0]], "смотреть можно и так");
+    std::fs::rename(&away, &path).unwrap();
+    e.keep(h, &keep(&b.0, &[1])).unwrap();
+    wait("вернулся", || downloaded(&*e, h, 1) && e.kept(h).unwrap().trouble.is_none());
+}
+
+/// Перезапуск посреди закачки: скачанное до него второй раз не качается.
+#[test]
+fn a_download_goes_on_after_a_restart() {
+    let (a, b) = (Dir::new("keep-again-a"), Dir::new("keep-again-b"));
+    let f = film(72);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let mut set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    set.down_limit = 400_000;
+    let start = |set: &Settings| {
+        let e = launch(set, |_| {}).unwrap();
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        e.keep(h, &keep(&b.0, &[1, 2])).unwrap();
+        e.load(h, Load::Download).unwrap();
+        e
+    };
+    let have = |e: &dyn Engine| e.kept(h).map_or(0, |k| k.files.iter().map(|f| f.0).sum::<u64>());
+    let e = start(&set);
+    wait("половина", || have(&*e) > f.1.len() as u64 / 3);
+    e.stop();
+    let was = e.kept(h).map_or(0, |k| k.files.iter().map(|f| f.0).sum());
+    set.down_limit = 0;
+    let e = start(&set);
+    wait("скачано", || downloaded(&*e, h, 2));
+    let again = e.get(h).unwrap().stats.read_useful;
+    assert!(again < f.1.len() as u64 * 4 / 5, "{was} {again}");
+    let all = [std::fs::read(b.0.join("film/a.mkv")).unwrap(), std::fs::read(b.0.join("film/b.mkv")).unwrap()].concat();
+    assert!(all == f.1);
+}
+
+/// Файлов стало больше, пока смотрят готовый: он не «пропадает» ни на миг, хотя сети нет.
+#[test]
+fn a_ready_file_stays_while_another_is_added() {
+    let (a, b) = (Dir::new("keep-more-a"), Dir::new("keep-more-b"));
+    let f = film(73);
+    let h = f.0.hash;
+    let (s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &keep(&b.0, &[2])).unwrap();
+    e.load(h, Load::Download).unwrap();
+    wait("файл скачан", || downloaded(&*e, h, 1));
+    s.stop();
+    let from = 2 * PIECE;
+    e.keep(h, &keep(&b.0, &[2, 1])).unwrap();
+    for _ in 0..100 {
+        assert!(read(&*e, h, 2, from as u64, false) == f.1[f.2[0] + from..]);
+        assert_eq!(e.kept(h).unwrap().trouble, None);
+    }
+}
+
+/// Чужое не трогаем: ни начатый файл с нашим именем, ни готовый, который заменили другим.
+#[test]
+fn files_of_others_are_left_alone() {
+    let (a, b) = (Dir::new("keep-alien-a"), Dir::new("keep-alien-b"));
+    let f = film(74);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    std::fs::create_dir_all(b.0.join("film")).unwrap();
+    let (part, path) = (b.0.join("film/a.mkv.part"), b.0.join("film/a.mkv"));
+    std::fs::write(&part, "чужое").unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    let open = || {
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        e.keep(h, &keep(&b.0, &[1])).unwrap();
+        e.load(h, Load::Download).unwrap();
+    };
+    let refused = || matches!(e.kept(h).and_then(|k| k.trouble), Some(KeepTrouble::Io(_)));
+    open();
+    wait("чужой .part замечен", refused);
+    assert_eq!(std::fs::read_to_string(&part).unwrap(), "чужое");
+    std::fs::remove_file(&part).unwrap();
+    e.keep(h, &keep(&b.0, &[1])).unwrap();
+    wait("скачан", || downloaded(&*e, h, 1));
+    e.close(h, false).unwrap();
+    let other = vec![7; f.2[0] + 1];
+    std::fs::write(&path, &other).unwrap();
+    open();
+    wait("замена замечена", refused);
+    assert!(read(&*e, h, 1, 0, false) == f.1[..f.2[0]], "смотреть можно и так");
+    assert!(std::fs::read(&path).unwrap() == other);
+}
+
+/// От файла отказались: второй цел без докачки, хотя общий с соседом кусок лежал наполовину в нём. Передумали — качается
+/// заново. С пометкой `.part` и без неё.
+#[test]
+fn a_file_is_dropped_on_the_way() {
+    for part in [true, false] {
+        let (a, b) = (Dir::new("keep-less-a"), Dir::new("keep-less-b"));
+        let f = film(78);
+        let h = f.0.hash;
+        let (s, addr) = seed(&a.0, &[&f], |_| {});
+        let set = settings(&b.0.join("cache"));
+        std::fs::create_dir_all(b.0.join("cache")).unwrap();
+        let ask = |files: &[usize], gone: &[usize]| Keep { gone: keep(&b.0, gone).files, part, ..keep(&b.0, files) };
+        let e = launch(&set, |_| {}).unwrap();
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        e.keep(h, &ask(&[1, 2], &[])).unwrap();
+        e.load(h, Load::Download).unwrap();
+        wait("скачаны оба", || downloaded(&*e, h, 2));
+        s.stop();
+        e.keep(h, &ask(&[2], &[1])).unwrap();
+        wait("набор сменился, второй цел", || e.kept(h).is_some_and(|k| k.ids == [2]) && downloaded(&*e, h, 1));
+        assert_eq!(e.kept(h).unwrap().files, [(f.2[1] as u64, true)]);
+        std::fs::remove_file(b.0.join("film/a.mkv")).unwrap();
+        assert!(read(&*e, h, 2, 0, false) == f.1[f.2[0]..]);
+        assert_eq!(e.kept(h).unwrap().trouble, None);
+        e.stop();
+        drop(e);
+
+        let (_s, addr) = seed(&a.0, &[&f], |_| {});
+        let e = launch(&set, |_| {}).unwrap();
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        e.keep(h, &ask(&[2], &[])).unwrap();
+        wait("и после перезапуска", || downloaded(&*e, h, 1));
+        assert_eq!(e.kept(h).unwrap().files[0].0, f.2[1] as u64);
+        e.keep(h, &ask(&[2, 1], &[])).unwrap();
+        e.load(h, Load::Download).unwrap();
+        wait("передумали", || downloaded(&*e, h, 2));
+        assert!(std::fs::read(b.0.join("film/a.mkv")).unwrap() == f.1[..f.2[0]]);
+        assert!(std::fs::read(b.0.join("film/b.mkv")).unwrap() == f.1[f.2[0]..]);
+    }
+}
+
+/// Файл сняли посреди загрузки и стёрли: начатые для него куски уже никуда не пишем, беды нет, второй докачивается.
+#[test]
+fn a_half_done_file_is_dropped() {
+    let (a, b) = (Dir::new("keep-half-a"), Dir::new("keep-half-b"));
+    let f = film(84);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let mut set = settings(&b.0.join("cache"));
+    set.load_limit = 300_000;
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &keep(&b.0, &[1, 2])).unwrap();
+    e.load(h, Load::Download).unwrap();
+    wait("часть первого скачана", || e.kept(h).is_some_and(|k| k.files[0].0 > 200_000));
+    e.keep(h, &Keep { gone: keep(&b.0, &[1]).files, ..keep(&b.0, &[2]) }).unwrap();
+    wait("набор сменился", || e.kept(h).is_some_and(|k| k.ids == [2] && k.ready));
+    std::fs::remove_file(b.0.join("film/a.mkv.part")).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    e.load(h, Load::Off).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(e.kept(h).unwrap().trouble, None);
+    e.load(h, Load::Download).unwrap();
+    wait("второй докачан", || downloaded(&*e, h, 1));
+    assert!(std::fs::read(b.0.join("film/b.mkv")).unwrap() == f.1[f.2[0]..]);
+}
+
+/// Кусок снова стал граничным: то, что осталось от него в `edges` с прошлого раза, целым не считаем.
+#[test]
+fn an_old_edge_is_not_trusted() {
+    let (a, b) = (Dir::new("keep-edge-a"), Dir::new("keep-edge-b"));
+    let f = film(85);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &keep(&b.0, &[1, 2])).unwrap();
+    e.load(h, Load::Download).unwrap();
+    wait("скачаны оба", || downloaded(&*e, h, 2));
+    let p = f.2[0] / PIECE;
+    let edge = b.0.join(".edges").join(p.to_string());
+    std::fs::create_dir_all(b.0.join(".edges")).unwrap();
+    std::fs::write(&edge, b"old").unwrap();
+    e.keep(h, &Keep { gone: keep(&b.0, &[1]).files, ..keep(&b.0, &[2]) }).unwrap();
+    wait("набор сменился", || e.kept(h).is_some_and(|k| k.ids == [2]) && downloaded(&*e, h, 1));
+    assert!(std::fs::read(&edge).unwrap() == f.1[p * PIECE..(p + 1) * PIECE]);
+}
+
+/// Без пометки начатый файл сразу носит своё имя, а готовым считается, только когда проверен целиком.
+#[test]
+fn an_unmarked_file_is_not_ready_too_early() {
+    let (a, b) = (Dir::new("keep-plain-a"), Dir::new("keep-plain-b"));
+    let f = film(79);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let mut set = settings(&b.0.join("cache"));
+    set.load_limit = 400_000;
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let ask = Keep { part: false, ..keep(&b.0, &[1]) };
+    let have = |e: &dyn Engine| e.kept(h).map_or(0, |k| k.files[0].0);
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &ask).unwrap();
+    e.load(h, Load::Download).unwrap();
+    wait("часть скачана", || have(&*e) > 300_000);
+    assert!(b.0.join("film/a.mkv").exists() && !b.0.join("film/a.mkv.part").exists());
+    assert!(!downloaded(&*e, h, 1), "ещё не готов");
+    e.stop();
+    drop(e);
+    set.load_limit = 0;
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(f.0.clone()).unwrap();
+    e.keep(h, &ask).unwrap();
+    wait("начатое нашлось", || have(&*e) >= 300_000);
+    assert!(!downloaded(&*e, h, 1), "и после перезапуска не готов");
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.load(h, Load::Download).unwrap();
+    wait("скачан", || downloaded(&*e, h, 1));
+    assert!(std::fs::read(b.0.join("film/a.mkv")).unwrap() == f.1[..f.2[0]]);
+}
+
+/// Предел скачивания держит закачку, а просмотра не касается.
+#[test]
+fn the_download_limit_spares_the_player() {
+    let (a, b) = (Dir::new("keep-slow-a"), Dir::new("keep-slow-b"));
+    let (f, g) = (film(80), film(81));
+    let (_s, addr) = seed(&a.0, &[&f, &g], |_| {});
+    let set = Settings { load_limit: 200_000, ..settings(&b.0.join("cache")) };
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    for x in [&f, &g] {
+        e.add(Source { peers: vec![addr], ..x.0.clone() }).unwrap();
+    }
+    let h = f.0.hash;
+    e.keep(h, &keep(&b.0, &[1])).unwrap();
+    e.load(h, Load::Download).unwrap();
+    let useful = |h| e.get(h).unwrap().stats.read_useful;
+    wait("пошло", || useful(h) > 0);
+    let (from, t) = (useful(h), Instant::now());
+    std::thread::sleep(Duration::from_secs(3));
+    let speed = (useful(h) - from) as f64 / t.elapsed().as_secs_f64();
+    assert!((60_000.0..300_000.0).contains(&speed), "{speed}");
+    let t = Instant::now();
+    assert!(read(&*e, g.0.hash, 1, 0, false) == g.1[..g.2[0]]);
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+}
+
+/// Пауза посреди загрузки при полном кэше: начатые куски лежат в файлах, вытеснять их из кэша незачем.
+#[test]
+fn a_pause_with_a_full_cache_loses_nothing() {
+    let (a, b) = (Dir::new("keep-full-a"), Dir::new("keep-full-b"));
+    let f = film(82);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let mut set = settings(&b.0.join("cache"));
+    (set.cache_size, set.load_limit) = (2 * PIECE as u64, 500_000);
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &keep(&b.0, &[1])).unwrap();
+    e.load(h, Load::Download).unwrap();
+    for part in 1..4 {
+        wait("качается", || e.get(h).unwrap().stats.read_useful > part * 300_000);
+        e.load(h, Load::Off).unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+        e.load(h, Load::Download).unwrap();
+    }
+    wait("скачан", || downloaded(&*e, h, 1));
+    let (got, need) = (e.get(h).unwrap().stats.read_useful, f.2[0].next_multiple_of(PIECE) as u64);
+    assert!(got <= need + PIECE as u64, "качали заново: {got} вместо {need}");
+}
+
+/// Файл добавили, пока идёт проверка, а она ждёт зрителя: новый набор её не дожидается.
+#[test]
+fn a_file_is_added_during_a_check() {
+    let (a, b) = (Dir::new("keep-check-a"), Dir::new("keep-check-b"));
+    let f = film(83);
+    let h = f.0.hash;
+    let (s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &keep(&b.0, &[1])).unwrap();
+    e.load(h, Load::Download).unwrap();
+    wait("скачан", || downloaded(&*e, h, 1));
+    s.stop();
+    let mut r = e.open(h, 2, ReadOptions { unverified: false }).unwrap();
+    assert!(r.next(PIECE as u64, 1000, Duration::from_millis(500)).is_ok_and(|c| c.is_none()), "данных нет");
+    wait("зритель ждёт", || !e.kept(h).unwrap().calm);
+    e.recheck(h).unwrap();
+    wait("проверка стоит", || e.kept(h).unwrap().checking > 0);
+    e.keep(h, &keep(&b.0, &[1, 2])).unwrap();
+    wait("новый набор готов", || e.kept(h).is_some_and(|k| k.ids == [1, 2] && k.ready));
+    assert!(e.kept(h).unwrap().files[0].1);
+}
+
+/// На паузе в файлы не пишем, даже если раздачу смотрят.
+#[test]
+fn a_paused_download_writes_nothing() {
+    let (a, b) = (Dir::new("keep-pause-a"), Dir::new("keep-pause-b"));
+    let f = film(75);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &keep(&b.0, &[1])).unwrap();
+    wait("файл заведён", || e.kept(h).is_some_and(|k| k.ready));
+    assert!(read(&*e, h, 1, 0, false) == f.1[..f.2[0]]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(e.kept(h).unwrap().files, [(0, false)]);
+    assert_eq!(std::fs::metadata(b.0.join("film/a.mkv.part")).unwrap().len(), 0);
+    e.load(h, Load::Download).unwrap();
+    wait("продолжили — всё из кэша", || downloaded(&*e, h, 1));
+}
+
+/// Текущая серия набрана — начало следующей уже ждёт. С маленьким кэшем и с выключенной строкой её не трогаем.
+#[test]
+fn the_next_episode_waits_ready() {
+    let a = Dir::new("next-a");
+    let f = film(76);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    for (memory, cache, next, waits) in [
+        (false, 64 << 20, 32 << 20, true),
+        (true, 64 << 20, 32 << 20, true),
+        (false, 64 << 20, 0, false),
+        (false, 5 << 20, 32 << 20, false),
+    ] {
+        let b = Dir::new("next-b");
+        let mut set = settings(&b.0);
+        (set.cache_size, set.next_episode) = (cache, next);
+        if memory {
+            set.cache_dir = None;
+        }
+        let e = launch(&set, |_| {}).unwrap();
+        e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+        let mut r = e.open(h, 1, ReadOptions { unverified: false }).unwrap();
+        let mut at = 0;
+        while at < r.size() {
+            if let Some(Chunk::File { len, .. } | Chunk::Memory { len, .. }) = r.next(at, 1 << 20, Duration::from_millis(300)).unwrap() {
+                at += len as u64;
+            }
+        }
+        let first = f.2[0].div_ceil(PIECE) as u32;
+        let ready = || e.cache(h).unwrap().list.iter().filter(|p| p.id >= first && p.verified).count();
+        if waits {
+            wait("следующая серия готова", || ready() == (f.1.len()).div_ceil(PIECE) - first as usize);
+        } else {
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(ready(), 0, "кэш {cache}, заранее {next}");
+        }
+    }
+}
+
+#[test]
+fn which_episode_is_next() {
+    let files = |l: &[(&str, u64)]| {
+        let mut off = 0;
+        let all = l.iter().map(|(p, len)| {
+            off += len;
+            crate::torrent::FileInfo { path: p.to_string(), off: off - len, len: *len }
+        });
+        all.collect::<Vec<_>>()
+    };
+    let l = files(&[("1.mkv", 1000), ("1.srt", 5), ("пробник.mkv", 50), ("2.MKV", 900), ("обложка.jpg", 3)]);
+    let next = |i: usize| crate::torrent::next_episode(&l, (l[i].off, l[i].off + l[i].len));
+    assert_eq!((next(0), next(3), next(1)), (Some((1055, 900)), None, None));
+}
+
+/// Проверка нашла порчу, а докачать не у кого: и после перезапуска этот кусок не считается целым.
+#[test]
+fn spoiled_pieces_stay_spoiled_after_a_restart() {
+    let (a, b) = (Dir::new("keep-rot-a"), Dir::new("keep-rot-b"));
+    let f = film(77);
+    let h = f.0.hash;
+    let (s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let start = |peers: Vec<SocketAddr>| {
+        let e = launch(&set, |_| {}).unwrap();
+        e.add(Source { peers, ..f.0.clone() }).unwrap();
+        e.keep(h, &keep(&b.0, &[1])).unwrap();
+        e.load(h, Load::Download).unwrap();
+        e
+    };
+    let e = start(vec![addr]);
+    wait("скачан", || downloaded(&*e, h, 1));
+    s.stop();
+    let path = b.0.join("film/a.mkv");
+    let mut spoiled = std::fs::read(&path).unwrap();
+    spoiled[700_000] ^= 1;
+    std::fs::write(&path, &spoiled).unwrap();
+    e.recheck(h).unwrap();
+    let left = (f.2[0] - PIECE) as u64;
+    wait("порча найдена", || e.kept(h).unwrap().files[0].0 == left);
+    e.stop();
+    drop(e);
+    let e = start(vec![]);
+    wait("диск разобран", || e.kept(h).is_some_and(|k| k.ready));
+    assert_eq!(e.kept(h).unwrap().files[0].0, left);
 }

@@ -4,6 +4,7 @@ use crate::api::Tor;
 use crate::dial::{self, Dialer};
 use crate::disk::{self, Ask, Checked, Job, Out, Place, Shared, lock};
 use crate::find::Me;
+use crate::keep::{self, Keep, Task};
 use crate::limit::{Limit, Player, Sight};
 use crate::mse::sha1;
 use crate::net::{self, Wire, tag};
@@ -20,14 +21,16 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::Ordering::*;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use ts_contract as api;
+use ts_contract::{self as api, Origin};
 
 /// Отдаём пиру не больше, чем он нам, плюс столько.
 const EXTRA: u64 = 100 << 10;
+/// Столько начатых кусков держим, когда скачиваем в файлы.
+const LOAD_AHEAD: u64 = 256 << 20;
 /// Диск отказал — столько не просим новых блоков.
 const DISK_REST: u64 = 5 * SEC;
 const META_WAIT: u64 = 5 * SEC;
@@ -48,6 +51,9 @@ const FORGOTTEN: u64 = 10;
 /// После спокойной скорости пиры выглядят бесполезными: их давно ни о чём не просили. Столько их не меняем.
 const KEEP_CALM: u64 = 60 * SEC;
 
+/// Больше стольких поздоровавшихся не считаем: память.
+const MET: usize = 10_000;
+
 struct Disk {
     tx: Sender<Job>,
     rx: Receiver<Out>,
@@ -55,12 +61,37 @@ struct Disk {
 }
 
 impl Disk {
-    fn start(sh: &Arc<Shared>) -> Disk {
+    /// `after` — кто ещё работает с этой папкой: та же раздача, закрытая перед нами. Папку создаёт и читает сам поток
+    /// диска: уснувший диск или сетевая папка отвечают секундами, а поток сети один на все раздачи.
+    fn start(sh: &Arc<Shared>, after: Option<After>) -> Disk {
         let ((tx, jobs), (out, rx)) = (channel(), channel());
         let sh = sh.clone();
-        let thread = std::thread::Builder::new().name("disk".into()).stack_size(256 << 10).spawn(move || disk::run(sh, jobs, out));
+        let after = Arc::new(Mutex::new(after));
+        let same = after.clone();
+        let wait = |after: &Mutex<Option<After>>| {
+            let f = lock(after).take();
+            if let Some(f) = f {
+                f();
+            }
+        };
+        let work = move || {
+            wait(&same);
+            // Папку могла унести закрытая перед нами та же раздача.
+            if let Some(Err(e)) = sh.dir.as_ref().map(std::fs::create_dir_all) {
+                crate::log!("папка кэша: {e}");
+            }
+            if !sh.info.is_empty() {
+                let _ = out.send(Out::Restored(sh.restore()));
+                sh.wake();
+            }
+            disk::run(sh.clone(), jobs, out);
+            #[cfg(test)]
+            disk::held(crate::mse::sha1(&[&sh.info]));
+        };
+        let thread = std::thread::Builder::new().name("disk".into()).stack_size(256 << 10).spawn(work);
         if let Err(e) = &thread {
             crate::log!("поток диска не запущен: {e}");
+            wait(&after); // иначе следующее открытие не узнало бы, что папку ещё стирают
         }
         Disk { tx, rx, thread: thread.ok() }
     }
@@ -77,6 +108,80 @@ impl Disk {
         }
     }
 }
+
+/// Раздача закрыта, а её поток диска ещё дописывает начатое.
+pub struct Left {
+    disk: Disk,
+    stock: Option<Stock>,
+    sh: Arc<Shared>,
+}
+
+impl Left {
+    /// Ждёт диск. После возврата файлы раздачи больше никто не трогает.
+    pub fn finish(self) {
+        self.disk.stop();
+        // После диска: последние куски должны попасть в карту.
+        if let Some(s) = self.stock {
+            s.stop();
+        }
+        self.sh.empty();
+    }
+}
+
+/// Скачивание в обычные файлы.
+struct Stock {
+    k: Arc<Keep>,
+    tx: Sender<Task>,
+    rx: Receiver<Vec<usize>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Stock {
+    fn start(sh: &Arc<Shared>, k: Arc<Keep>, after: Option<Stock>) -> Stock {
+        let ((tx, jobs), (out, rx)) = (channel(), channel());
+        let (sh, same) = (sh.clone(), k.clone());
+        let work = move || {
+            if let Some(s) = after {
+                s.stop(); // прежний ещё пишет карту
+            }
+            keep::run(sh, same, jobs, out);
+        };
+        let thread = std::thread::Builder::new().name("keep".into()).stack_size(256 << 10).spawn(work);
+        if let Err(e) = &thread {
+            k.fail_io(&io::Error::other(e.to_string()));
+        }
+        Stock { k, tx, rx, thread: thread.ok() }
+    }
+
+    fn stop(self) {
+        drop(self.tx);
+        if let Some(t) = self.thread {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Начало следующей серии, пока смотрят эту.
+#[derive(Default)]
+struct Next {
+    /// Для какого фильма и размера посчитано.
+    of: Option<((u64, u64), u64)>,
+    /// Куски: от первого до следующего за последним.
+    parts: Vec<(usize, usize)>,
+    /// Место под них в кэше есть: не вытесняем.
+    fits: bool,
+    /// Ещё не всё скачано.
+    lacks: bool,
+}
+
+impl Next {
+    fn has(&self, p: usize) -> bool {
+        self.fits && self.parts.iter().any(|r| (r.0..r.1).contains(&p))
+    }
+}
+
+/// Конец файла, который плеер читает при старте: там бывает оглавление.
+const TAIL: u64 = 8 << 20;
 
 /// Столько пир молчит в ответ на просьбы — проверяем, жива ли дорога к нему; столько ждём подтверждения. Вместе 20 с.
 const QUIET: u64 = if cfg!(test) { SEC } else { 5 * SEC };
@@ -105,6 +210,22 @@ fn fresh(p: &Place, clock: u64) -> bool {
     p.waits().is_some() || clock.saturating_sub(p.seen.load(Relaxed)) <= FORGOTTEN
 }
 
+/// Ждёт того, кто работал с папкой до нас.
+pub type After = Box<dyn FnOnce() + Send>;
+
+pub fn after<T: Send + 'static>(t: JoinHandle<T>) -> After {
+    Box::new(|| drop(t.join()))
+}
+
+/// Что было с раздачей до открытия.
+#[derive(Default)]
+pub struct Before {
+    /// Кто ещё работает с её папкой.
+    pub thread: Option<After>,
+    /// Сколько места она занимает: точно скажет поток диска.
+    pub size: u64,
+}
+
 pub struct Swarm {
     pub tor: Arc<Tor>,
     pub cx: Core,
@@ -112,6 +233,8 @@ pub struct Swarm {
     pub seats: Seats,
     limit: Limit,
     pub dialer: Dialer,
+    /// Кто с нами здоровался и сколько таких по источникам: только для счёта.
+    met: (HashSet<SocketAddr>, [u32; 6]),
     blame: Blame,
     slot: usize,
     /// В её работе случилась паника: дальше не трогаем, сетевой поток её закроет.
@@ -119,6 +242,22 @@ pub struct Swarm {
     /// Описание верное, но такую раздачу мы не берём: закрываем, чтобы плеер не ждал зря.
     pub unfit: bool,
     disk: Disk,
+    /// Поток диска ещё не сказал, что лежит в кэше: до этого не качаем, иначе скачали бы то, что уже есть.
+    pub reading: bool,
+    /// Что просили скачать, пока читали кэш.
+    wish: Option<Arc<Keep>>,
+    stock: Option<Stock>,
+    load: api::Load,
+    /// Кусок лежит в обычных файлах: в кэше он места не занимает.
+    filed: Vec<bool>,
+    /// Готовые куски кэша, которые пора перенести в файлы; переносим по одному.
+    import: Vec<usize>,
+    importing: bool,
+    /// Качаем в файлы, а не только начало следующей серии.
+    pub filling: bool,
+    next: Next,
+    /// Диск примет файлы — посмотреть, что туда перенести.
+    unsorted: bool,
     places: Vec<Arc<Place>>,
     at: Vec<(u64, u64)>, // чей и какой кусок: сменилось — окна пересчитать
     few: Vec<usize>,
@@ -179,11 +318,7 @@ fn split(share: u64, read_ahead: u8, bitrate: Option<f64>) -> (u64, u64, bool) {
 }
 
 impl Swarm {
-    pub fn new(tor: Arc<Tor>, sh: Arc<Shared>, slot: usize, me: Me, peers: Vec<SocketAddr>, w: &Wire) -> Swarm {
-        // Папку могла унести закрытая перед нами та же раздача.
-        if let Some(Err(e)) = sh.dir.as_ref().map(std::fs::create_dir_all) {
-            crate::log!("папка кэша: {e}");
-        }
+    pub fn new(tor: Arc<Tor>, sh: Arc<Shared>, slot: usize, me: Me, peers: Vec<SocketAddr>, before: Before, w: &Wire) -> Swarm {
         let mut dialer =
             Dialer { v6: w.set.ipv6, encrypt: w.set.encrypt, open: w.set.plain_first, blocked: w.blocked.clone(), ..Dialer::default() };
         dialer.add(peers);
@@ -215,20 +350,31 @@ impl Swarm {
         };
         let mut s = Swarm {
             tor,
-            disk: Disk::start(&sh),
+            disk: Disk::start(&sh, before.thread),
+            reading: known,
             cx,
             peers: vec![],
             seats: Seats::new(w.set.connections, w.start),
             limit: Limit::new(w.set.connections),
             dialer,
+            met: Default::default(),
             blame: Blame::default(),
             slot,
             broken: false,
             unfit: false,
+            wish: None,
+            stock: None,
+            load: api::Load::Off,
+            filed: vec![false; sh.count()],
+            import: vec![],
+            importing: false,
+            filling: false,
+            next: Next::default(),
+            unsorted: false,
             places: vec![],
             at: vec![],
             few: vec![],
-            filled: 0,
+            filled: before.size,
             disk_rest: 0,
             squeeze: 0,
             fresh: false,
@@ -258,7 +404,6 @@ impl Swarm {
             t_debug: 0,
         };
         s.tune(&w.set.tuning);
-        s.restore();
         s
     }
 
@@ -286,8 +431,8 @@ impl Swarm {
             return Some((self.tor, self.cx.sh, peers));
         }
         self.tor.close();
-        self.disk.stop();
-        self.cx.sh.empty();
+        self.cx.sh.close();
+        Left { disk: self.disk, stock: self.stock, sh: self.cx.sh }.finish();
         None
     }
 
@@ -304,15 +449,275 @@ impl Swarm {
         self.keep_ends = t.keep_ends;
     }
 
-    /// Куски, которые уже лежат в кэше с прошлого раза.
-    fn restore(&mut self) {
-        if self.cx.meta.is_none() {
-            for p in self.cx.sh.restore() {
-                self.cx.pick.have(p);
-                self.filled += self.cx.sh.size(p);
-            }
-            let _ = self.disk.tx.send(Job::Blocks(vec![])); // поток диска мог уснуть раньше, чем появились сомнительные куски
+    /// Куски, которые уже лежат в кэше с прошлого раза. Пиры могли подключиться раньше: им говорим о каждом.
+    fn restored(&mut self, v: Vec<usize>) {
+        (self.reading, self.filled) = (false, 0);
+        for p in v {
+            self.cx.pick.have(p);
+            self.filled += self.cx.sh.size(p);
+            self.tell_have(p);
         }
+    }
+
+    /// Просьба скачивать в файлы. Повтор прежней после беды проверяет её заново.
+    pub fn keep(&mut self, k: Arc<Keep>) {
+        self.wish = Some(k);
+    }
+
+    pub fn load(&mut self, how: api::Load) {
+        if self.load == how {
+            return;
+        }
+        self.load = how;
+        self.plan();
+        if let Some(s) = &self.stock {
+            s.k.writes.store(how == api::Load::Download, Release);
+            if how != api::Load::Download {
+                let _ = self.disk.tx.send(Job::Rest);
+            }
+        }
+        self.gather();
+    }
+
+    /// Что из скачанного раньше перенести из кэша в файлы.
+    fn gather(&mut self) {
+        let done = |p: &usize| matches!(self.cx.pick.pieces[*p], Piece::Done) && !self.filed[*p] && self.bound(*p);
+        self.import = (0..self.filed.len()).rev().filter(done).collect();
+    }
+
+    pub fn recheck(&self) {
+        if let Some(s) = &self.stock {
+            let _ = s.tx.send(Task::Check);
+        }
+    }
+
+    /// Качаем в файлы, и сейчас это можно.
+    pub fn loading(&self) -> bool {
+        self.cx.pick.loading()
+    }
+
+    /// Просмотру ничего не нужно — качаем в файлы; понадобилось — просьбы о них снимаем сразу.
+    pub fn allow_loading(&mut self, yes: bool) {
+        if self.cx.pick.idle == yes {
+            return;
+        }
+        let was = self.loading();
+        self.cx.pick.idle = yes;
+        if let Some(s) = &self.stock {
+            s.k.calm.store(yes, Relaxed);
+        }
+        if was && !yes {
+            self.cancel_unwanted();
+        }
+    }
+
+    /// Какие куски следующей серии держать наготове; `base` — доля кэша у того, кто смотрит. Возвращает, сколько места им
+    /// отвести: не больше восьмой части доли, иначе не начинаем.
+    pub fn see_next(&mut self, base: u64, size: u64) -> Option<u64> {
+        let of = self.film.as_ref().filter(|_| size > 0).map(|f| (f.file, size));
+        let (sh, new) = (self.cx.sh.clone(), of != self.next.of);
+        let held = self.next.fits;
+        if new {
+            self.touch_next();
+            let file = of.and_then(|(file, _)| crate::torrent::next_episode(&sh.files, file));
+            let parts = file.map_or(vec![], |(off, len)| {
+                let pieces = |lo: u64, hi: u64| ((lo / sh.piece_len) as usize, hi.div_ceil(sh.piece_len) as usize);
+                let ends = if size > TAIL { TAIL } else { 0 };
+                let head = pieces(off, off + len.min(size - ends));
+                let tail = pieces(off + len - len.min(ends), off + len);
+                vec![head, (tail.0.max(head.1), tail.1)]
+            });
+            self.next = Next { of, parts, ..Next::default() };
+        }
+        // Что уже лежит в скачанных файлах, места в кэше не просит.
+        let need = self.next.parts.iter().flat_map(|r| r.0..r.1).filter(|p| !self.filed[*p]).count() as u64 * sh.piece_len;
+        // Второе соединение плеера делит кэш пополам: начатое из-за этого не бросаем.
+        self.next.fits = need > 0 && need <= base / if held && !new { 4 } else { 8 };
+        if held && !new && !self.next.fits {
+            self.touch_next();
+        }
+        let lacks = self.next.fits && self.next.parts.iter().flat_map(|r| r.0..r.1).any(|p| !matches!(self.cx.pick.pieces[p], Piece::Done));
+        if new || lacks != self.next.lacks {
+            self.next.lacks = lacks;
+            self.plan();
+        }
+        self.next.fits.then_some(need)
+    }
+
+    /// Эту серию вот-вот откроют или уже открыли: вытеснять её первой нельзя.
+    fn touch_next(&self) {
+        let now = unix();
+        self.next.parts.iter().flat_map(|r| r.0..r.1).for_each(|p| self.cx.sh.used[p].store(now, Relaxed));
+    }
+
+    fn cancel_unwanted(&mut self) {
+        for q in self.peers.iter_mut().flatten() {
+            for i in (0..q.queue.len()).rev() {
+                if !self.cx.pick.wanted(q.queue[i].piece as usize) {
+                    q.cancel(i, &mut self.cx);
+                }
+            }
+        }
+    }
+
+    /// Что из файлов ещё качать: по режиму и по тому, готов ли диск.
+    fn plan(&mut self) {
+        let k = self.stock.as_ref().map(|s| &s.k).filter(|k| self.load == api::Load::Download && k.active());
+        self.filling = k.is_some();
+        let mut v = if self.next.lacks { self.next.parts.clone() } else { vec![] };
+        let lead = v.len();
+        v.extend(k.map(|k| k.ranges()).unwrap_or_default());
+        // Начатых кусков столько, чтобы всем пирам было что просить, а карта после сбоя питания теряла немного.
+        let room = (LOAD_AHEAD / self.cx.sh.piece_len.max(1)).clamp(8, 50) as usize;
+        self.cx.pick.set_later(v, lead, room);
+        self.cancel_unwanted();
+    }
+
+    /// Скачивание в файлы на каждом круге.
+    fn mind_files(&mut self) {
+        if !self.reading
+            && self.cx.meta.is_none()
+            && let Some(k) = self.wish.take()
+        {
+            match &self.stock {
+                Some(s) if s.k.same(&k) => drop(s.tx.send(Task::Again)),
+                _ => self.attach(k),
+            }
+        }
+        let Some(s) = &self.stock else { return };
+        if let Ok(v) = s.rx.try_recv() {
+            return self.adopt(v);
+        }
+        // Диск разобрался с тем, что было, — начинаем; случилась беда — больше ничего туда не просим.
+        let active = s.k.active();
+        if self.filling != (active && self.load == api::Load::Download) {
+            self.plan();
+        }
+        if active && std::mem::take(&mut self.unsorted) {
+            self.gather();
+        }
+        if active
+            && self.cx.pick.idle
+            && self.load == api::Load::Download
+            && !self.importing
+            && let Some(p) = self.import.pop()
+            && matches!(self.cx.pick.pieces[p], Piece::Done)
+            && !self.filed[p]
+        {
+            self.importing = true;
+            let _ = self.disk.tx.send(Job::Import(p));
+        }
+    }
+
+    fn attach(&mut self, k: Arc<Keep>) {
+        let old = self.stock.take();
+        let moved = old.as_ref().map(|old| {
+            old.k.stop.store(true, Release);
+            k.inherit(&old.k)
+        });
+        self.write();
+        k.writes.store(self.load == api::Load::Download, Release);
+        k.calm.store(self.cx.pick.idle, Relaxed);
+        let _ = self.disk.tx.send(Job::Keep(k.clone()));
+        // После смены: иначе прежний вычеркнул бы эти куски из карты, а новый возьмёт из неё те, что целы.
+        for p in moved.into_iter().flatten() {
+            if self.filed[p] {
+                self.forget(p);
+            }
+        }
+        self.stock = Some(Stock::start(&self.cx.sh, k, old));
+        self.plan();
+    }
+
+    /// Диск сказал, какие куски лежат в файлах.
+    fn adopt(&mut self, v: Vec<usize>) {
+        let mut here = vec![false; self.filed.len()];
+        v.iter().for_each(|p| here[*p] = true);
+        for p in 0..here.len() {
+            if self.filed[p] && !here[p] {
+                self.forget(p);
+            } else if here[p] && !self.filed[p] {
+                let had = matches!(self.cx.pick.pieces[p], Piece::Done);
+                if had {
+                    self.filled -= self.cx.sh.size(p);
+                }
+                self.cx.pick.have(p);
+                self.filed[p] = true;
+                if !had {
+                    self.tell_have(p);
+                }
+            }
+        }
+        self.cancel_done();
+        self.write(); // эти блоки пришли раньше: пусть диск разберёт их до того, как возьмёт куски из файлов
+        let _ = self.disk.tx.send(Job::Adopt(v));
+        let _ = self.disk.tx.send(Job::Adopt(vec![]));
+        self.unsorted = true;
+    }
+
+    /// Просьбы о кусках, которые уже есть.
+    fn cancel_done(&mut self) {
+        for q in self.peers.iter_mut().flatten() {
+            for i in (0..q.queue.len()).rev() {
+                if !self.cx.pick.missing(q.queue[i].piece as usize) {
+                    q.cancel(i, &mut self.cx);
+                }
+            }
+        }
+    }
+
+    /// `None` — перенести не вышло, но сам кусок цел.
+    fn imported(&mut self, p: usize, ok: Option<bool>) {
+        self.importing = false;
+        if !matches!(self.cx.pick.pieces[p], Piece::Done) || self.filed[p] {
+            return; // пока переносили, вытеснили
+        }
+        if ok == Some(true) {
+            self.filed[p] = true;
+            self.filled -= self.cx.sh.size(p);
+            self.stored();
+        } else if ok == Some(false) {
+            self.forget(p); // испорчен
+        }
+    }
+
+    /// В файлах прибавился кусок.
+    fn stored(&self) {
+        if let Some(s) = &self.stock {
+            let _ = s.tx.send(Task::Done);
+        }
+    }
+
+    /// Пишется или будет писаться в файлы, а не в кэш.
+    fn bound(&self, p: usize) -> bool {
+        self.stock.as_ref().is_some_and(|s| s.k.takes(p))
+    }
+
+    /// Недокачанный кусок не в кэше: пишется в файлы, хотя скачивание уже могло встать, или пойдёт туда.
+    fn to_files(&self, p: usize) -> bool {
+        self.cx.sh.is_filed(p) || self.bound(p)
+    }
+
+    /// Отдавать, не глядя, сколько отдали нам.
+    fn generous(&self, w: &Wire) -> bool {
+        w.generous || self.load == api::Load::Seed && !w.watched
+    }
+
+    /// Плееру этой раздачи пока ничего не нужно: запаса хватит на `secs` секунд или кэш набран.
+    pub fn content(&self, secs: f64) -> bool {
+        if self.places.iter().any(|p| p.preload || p.waits().is_some()) {
+            return false;
+        }
+        match &self.film {
+            Some(f) => !f.waiting && (f.bitrate.is_some_and(|b| f.ahead as f64 >= secs * b) || !self.hungry()),
+            None => self.places.is_empty(),
+        }
+    }
+
+    fn tell_have(&mut self, p: usize) {
+        let mut m = [0, 0, 0, 5, 4, 0, 0, 0, 0];
+        m[5..].copy_from_slice(&(p as u32).to_be_bytes());
+        self.peers.iter_mut().flatten().filter(|q| q.seated).for_each(|q| q.say(&m));
     }
 
     pub fn words(&self) -> usize {
@@ -362,7 +767,7 @@ impl Swarm {
     /// Дорога в сеть сменилась: прежние соединения шли по старой.
     pub fn drop_peers(&mut self) {
         self.peers.iter_mut().flatten().for_each(|p| (p.dead, p.quiet) = (true, true));
-        self.dialer.all.values_mut().for_each(|c| *c = dial::Cand::default()); // прежние неудачи ничего не значат
+        self.dialer.all.values_mut().for_each(dial::Cand::forget);
     }
 
     /// Сменилось «только шифрованные» или порядок звонков. Включили первое — открытые соединения закрываем, и тем же
@@ -372,7 +777,7 @@ impl Swarm {
         for p in self.peers.iter_mut().flatten().filter(|p| encrypt && !p.encrypted()) {
             (p.dead, p.quiet) = (true, true);
             if let Some(c) = self.dialer.all.get_mut(&p.addr).filter(|_| p.call) {
-                *c = dial::Cand::default();
+                c.forget();
             }
         }
         self.dialer.demand(encrypt, open);
@@ -423,12 +828,13 @@ impl Swarm {
         }
         self.cx.now = w.now;
         // Кого-то ждут, а качать почти не у кого.
-        let wanted = self.busy() || self.cx.meta.is_some() && self.tor.asking.load(Relaxed) > 0;
+        let wanted = self.busy() || self.loading() || self.cx.meta.is_some() && self.tor.asking.load(Relaxed) > 0;
         self.search.hungry = wanted && Seats::taken(&self.peers) < FEW_PEERS;
         self.search.private = self.cx.sh.private;
         self.search.step(&mut w.mail, w.now);
         self.greet(w);
         self.results(w);
+        self.mind_files();
         for r in std::mem::take(&mut self.cx.cancel) {
             for q in self.peers.iter_mut().flatten() {
                 if let Some(i) = q.queue.iter().position(|x| *x == r) {
@@ -448,6 +854,18 @@ impl Swarm {
     fn greet(&mut self, w: &mut Wire) {
         for i in 0..self.peers.len() {
             let Some(p) = self.peers[i].as_ref().filter(|p| p.fresh && !p.dead) else { continue };
+            // Порт у звонящего каждый раз новый, поэтому такого узнаём по одному IP: и кто уже был у нас, и кому
+            // звоним мы сами. Соседи за одним IP сойдут за одного.
+            let (from, caller) = (origin(p, &self.dialer), SocketAddr::new(p.ip(), 0));
+            let was = if from == Origin::Incoming {
+                self.met.0.iter().any(|a| a.ip() == p.ip())
+            } else {
+                self.met.0.contains(&p.addr) || self.met.0.contains(&caller)
+            };
+            if !was && self.met.0.len() < MET {
+                self.met.0.insert(if from == Origin::Incoming { caller } else { p.addr });
+                self.met.1[from as usize] += 1;
+            }
             let (ip, id) = (p.ip(), p.id);
             let same = |q: &Option<Peer>| q.as_ref().is_some_and(|q| q.seated && !q.dead && q.ip() == ip && q.id == id);
             let old = self.peers.iter().position(same);
@@ -475,6 +893,7 @@ impl Swarm {
     fn results(&mut self, w: &mut Wire) {
         while let Ok(o) = self.disk.rx.try_recv() {
             match o {
+                Out::Restored(v) => self.restored(v),
                 Out::Checked(c) => self.checked(c, w),
                 Out::Read(q, data) => self.answer(q, data),
                 Out::Duration(at, head) => {
@@ -482,7 +901,9 @@ impl Swarm {
                         f.found(head);
                     }
                 }
-                Out::Failed(p, e) => {
+                Out::Imported(p, ok) => self.imported(p, ok),
+                Out::Failed(p, None) => self.forget(p),
+                Out::Failed(p, Some(e)) => {
                     if w.now >= self.disk_rest {
                         crate::log!("кэш не пишется, повтор через 5 с: {e}");
                     }
@@ -515,10 +936,16 @@ impl Swarm {
             return;
         }
         self.good += 1;
-        self.filled += self.cx.sh.size(c.piece);
-        let mut m = [0, 0, 0, 5, 4, 0, 0, 0, 0];
-        m[5..].copy_from_slice(&(c.piece as u32).to_be_bytes());
-        self.peers.iter_mut().flatten().filter(|q| q.seated).for_each(|q| q.say(&m));
+        if c.filed {
+            self.filed[c.piece] = true;
+            self.stored();
+        } else {
+            self.filled += self.cx.sh.size(c.piece);
+            if self.bound(c.piece) {
+                self.import.push(c.piece);
+            }
+        }
+        self.tell_have(c.piece);
     }
 
     fn answer(&mut self, q: Ask, data: Vec<u8>) {
@@ -543,7 +970,9 @@ impl Swarm {
 
     /// Кусок больше не нужен или не записался: забыть его и снять запросы.
     fn forget(&mut self, p: usize) {
-        if let Piece::Done = self.cx.pick.pieces[p] {
+        if let Piece::Done = self.cx.pick.pieces[p]
+            && !std::mem::take(&mut self.filed[p])
+        {
             self.filled -= self.cx.sh.size(p);
         }
         for q in self.peers.iter_mut().flatten() {
@@ -569,6 +998,9 @@ impl Swarm {
 
     /// Готовый кусок, файла которого больше нет: кэш стёрли мимо нас. Качаем заново.
     fn find_lost(&mut self) {
+        if self.reading {
+            return; // о куске ещё не знаем, забыть его нельзя
+        }
         let lost = std::mem::take(&mut *lock(&self.cx.sh.lost));
         for p in lost {
             if matches!(self.cx.pick.pieces[p], Piece::Done) {
@@ -607,13 +1039,7 @@ impl Swarm {
                 Some(Window { begin: begin as usize, at: at as usize, end: end as usize })
             });
             self.cx.pick.set_windows(v.collect());
-            for q in self.peers.iter_mut().flatten() {
-                for i in (0..q.queue.len()).rev() {
-                    if !self.cx.pick.held(q.queue[i].piece as usize) {
-                        q.cancel(i, &mut self.cx);
-                    }
-                }
-            }
+            self.cancel_unwanted();
             self.few = scarce(&mut self.peers, &self.cx.pick, w.now);
         }
         for i in 0..self.places.len() {
@@ -632,7 +1058,7 @@ impl Swarm {
 
     /// Диск отказал или не успевает: новых блоков не просим.
     fn disk_busy(&self, now: u64) -> bool {
-        now < self.disk_rest || self.cx.sh.unsaved.load(Relaxed) > UNSAVED
+        self.reading || now < self.disk_rest || self.cx.sh.unsaved.load(Relaxed) > UNSAVED
     }
 
     /// Кто ждёт, какого места и нужен ли ему весь кусок. Предзагрузку тоже ждут: без неё пульт не начнёт показ.
@@ -652,7 +1078,11 @@ impl Swarm {
 
     /// Раздача запросов; `tokens` — сколько блоков разрешает лимит скорости.
     pub fn request(&mut self, tokens: &mut f64, w: &Wire) {
-        if self.places.is_empty() || self.cx.meta.is_some() || self.disk_busy(w.now) {
+        if self.places.is_empty() && !self.loading() || self.cx.meta.is_some() || self.disk_busy(w.now) {
+            return;
+        }
+        // Предел скачивания исчерпан, а плееру ничего не нужно.
+        if self.places.is_empty() && self.cx.pick.far_left == 0 && self.cx.pick.lead == 0 {
             return;
         }
         self.cx.pick.settle();
@@ -714,7 +1144,7 @@ impl Swarm {
             p.ask_again(&mut self.cx);
         }
         self.check_road(w);
-        self.dialer.add(self.search.found.drain(..));
+        self.dialer.add_named(self.search.found.drain(..).zip(self.search.named.drain(..)));
         for a in self.cx.nodes.drain(..) {
             self.search.hint(ts_sys::net::plain(a), &mut w.mail);
         }
@@ -854,7 +1284,7 @@ impl Swarm {
         let proxy = w.proxy.clone().filter(|p| p.for_peers());
         self.dialer.ours = w.ours().filter(|_| proxy.is_none());
         // Через прокси молчит он сам, а не пир: лишние соединения ему только мешают.
-        let rush = self.rush.on(self.busy(), w.now) && proxy.is_none();
+        let rush = self.rush.on(self.busy() || self.loading(), w.now) && proxy.is_none();
         let (mut busy, late) = dial::calling(&self.peers, rush, w.now);
         // Начало просмотра кончилось, а молчащие остались: лишними они быть не перестали.
         self.late = (busy.len() + late.len()).saturating_sub(self.calls(w));
@@ -865,7 +1295,7 @@ impl Swarm {
             self.calls(w)
         } else if busy.is_empty()
             && late.is_empty()
-            && self.busy()
+            && (self.busy() || self.loading())
             && self.dialer.next_ready(&w.mem, w.now)
             && self.seats.worst(&mut self.peers, &self.cx.pick, limit, w.now).is_some()
         {
@@ -1024,20 +1454,27 @@ impl Swarm {
         self.cx.pick = Pick::new(sh.count(), sh.piece_len as usize, sh.total);
         self.cx.pick.repeat_after(repeat);
         self.peers.iter_mut().flatten().for_each(|p| p.learn(sh.count()));
-        std::mem::replace(&mut self.disk, Disk::start(&sh)).stop();
+        // Прежний поток закончит сам, как только уйдёт его очередь; новый его дождётся.
+        let after = self.disk.thread.take().map(after);
+        self.disk = Disk::start(&sh, after);
+        self.reading = true;
         self.cx.sh = sh.clone();
+        self.filed = vec![false; sh.count()];
         self.search.private = sh.private; // ответ трекера может прийти раньше следующего шага
         self.cx.now = now;
-        self.restore();
         self.tor.describe(sh);
         self.fresh = true;
     }
 
     fn choose_whom_to_serve(&mut self, w: &Wire) {
+        let generous = self.generous(w);
         let cx = &self.cx;
         for p in self.peers.iter_mut().flatten().filter(|p| p.seated && !p.dead) {
-            let fair = || p.gave < p.useful * BLOCK as u64 + EXTRA && cx.pick.window(64).any(|x| bit(&p.have, x));
-            let ok = w.set.upload && p.likes && cx.meta.is_none() && (w.generous || fair());
+            let fair = || {
+                p.gave < p.useful * BLOCK as u64 + EXTRA
+                    && (cx.pick.window(64).any(|x| bit(&p.have, x)) || cx.pick.loading() && cx.pick.useful(&p.have))
+            };
+            let ok = w.set.upload && p.likes && cx.meta.is_none() && (generous || fair());
             if ok != p.open {
                 p.open = ok;
                 p.say(&[0, 0, 0, 1, ok as u8]);
@@ -1049,7 +1486,9 @@ impl Swarm {
     /// Запаса много: новых пиров не берём и медленных не меняем, с нынешними не рвём. Ушло больше
     /// половины — берём, чтобы после перемотки было у кого качать.
     fn holds(&self) -> bool {
-        self.film.as_ref().is_some_and(|f| f.calm) && Seats::taken(&self.peers) >= self.seats.max.div_ceil(2)
+        !(self.filling && self.loading())
+            && self.film.as_ref().is_some_and(|f| f.calm)
+            && Seats::taken(&self.peers) >= self.seats.max.div_ceil(2)
     }
 
     /// Предел приёма этой раздачи, байт в секунду; 0 — его нет.
@@ -1131,7 +1570,16 @@ impl Swarm {
     /// Сколько места раздача займёт с недокачанными кусками.
     pub fn held(&self) -> u64 {
         let open = |p: &Piece| matches!(p, Piece::Open(_) | Piece::Written(_));
-        self.filled + self.cx.pick.pieces.iter().enumerate().filter(|(_, p)| open(p)).map(|(i, _)| self.cx.sh.size(i)).sum::<u64>()
+        self.filled
+            + self
+                .cx
+                .pick
+                .pieces
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| open(p) && !self.to_files(*i))
+                .map(|(i, _)| self.cx.sh.size(i))
+                .sum::<u64>()
     }
 
     /// Освобождает `over` байт: сначала готовое, самое давнее, вне окон и не с краёв файла. Возвращает, сколько вышло.
@@ -1139,6 +1587,9 @@ impl Swarm {
         let pl = self.cx.sh.piece_len;
         let edge = self.edge(w.share);
         let near = |p: usize| {
+            if self.next.has(p) {
+                return true;
+            }
             let p = p as u64;
             self.places.iter().filter(|x| !x.preload).any(|x| {
                 let (lo, hi) = (x.lo / pl, x.hi.div_ceil(pl));
@@ -1147,8 +1598,10 @@ impl Swarm {
         };
         let pick = &self.cx.pick;
         let done = |p: usize| matches!(pick.pieces[p], Piece::Done);
+        let files = |p: &usize| self.filed[*p] || self.to_files(*p) && !done(*p);
         let idle = self.places.is_empty();
-        let free = |p: &usize| (idle || !pick.held(*p) && !near(*p)) && (done(*p) || matches!(pick.pieces[*p], Piece::Open(_)));
+        let free =
+            |p: &usize| !files(p) && (idle || !pick.held(*p) && !near(*p)) && (done(*p) || matches!(pick.pieces[*p], Piece::Open(_)));
         let mut v: Vec<usize> = (0..pick.pieces.len()).filter(free).collect();
         v.sort_by_key(|&p| (!done(p), self.cx.sh.used[p].load(Relaxed)));
         let mut freed = 0;
@@ -1164,6 +1617,7 @@ impl Swarm {
 
     /// Отдача чужим, отправка накопленного и уборка ушедших.
     pub fn serve(&mut self, w: &mut Wire) {
+        let generous = self.generous(w);
         for i in 0..self.peers.len() {
             let Some(p) = self.peers[i].as_mut() else { continue };
             if !p.asks.is_empty() && p.open && !p.dead {
@@ -1171,7 +1625,7 @@ impl Swarm {
                     Via::Utp(c) => w.utp.backlog(c),
                     Via::Tcp(_) => p.out.len(),
                 };
-                while p.reading < 4 && backlog < 64 << 10 && w.up_room > 0.0 && (w.generous || p.gave < p.useful * BLOCK as u64 + EXTRA) {
+                while p.reading < 4 && backlog < 64 << 10 && w.up_room > 0.0 && (generous || p.gave < p.useful * BLOCK as u64 + EXTRA) {
                     let Some(q) = p.asks.pop_front() else { break };
                     w.up_room -= q.len as f64;
                     p.reading += 1;
@@ -1218,7 +1672,7 @@ impl Swarm {
         if lost && p.seated && !p.quiet && !other {
             if listens != 0 {
                 let a = SocketAddr::new(p.addr.ip(), listens); // звонил он сам — теперь позвоним мы
-                self.dialer.add([a]);
+                self.dialer.add_from(Origin::Incoming, [a]);
                 self.dialer.at_once(a, w.now);
             }
             if self.cut == 0 && self.busy() && Seats::taken(&self.peers) == 0 {
@@ -1250,6 +1704,7 @@ impl Swarm {
         let count = |f: &dyn Fn(&Peer) -> bool| self.peers.iter().flatten().filter(|p| !p.dead && f(p)).count() as u32;
         let seated = count(&|p| p.seated);
         let read = self.counted;
+        let origins = (now - self.t_stats >= SEC).then(|| self.origins());
         let mut st = lock(&self.tor.stats);
         *st = api::Stats {
             loaded: self.filled,
@@ -1274,6 +1729,7 @@ impl Swarm {
             pieces_bad: self.bad,
             preload_size: st.preload_size,
             preloaded: st.preloaded,
+            origins: origins.unwrap_or(st.origins),
         };
         drop(st);
         if now - self.t_stats >= SEC {
@@ -1367,6 +1823,17 @@ impl Swarm {
         }
     }
 
+    /// Кто назвал пиров, раз в секунду.
+    fn origins(&self) -> [api::Origins; 6] {
+        let mut out: [api::Origins; 6] = Default::default();
+        self.dialer.all.values().for_each(|c| out[c.origin as usize].known += 1);
+        for p in self.peers.iter().flatten().filter(|p| p.seated && !p.dead) {
+            out[origin(p, &self.dialer) as usize].active += 1;
+        }
+        out.iter_mut().zip(self.met.1).for_each(|(o, n)| o.met = n);
+        out
+    }
+
     /// Раз в 10 с, только в подробном журнале.
     fn tell_state(&mut self, now: u64) {
         if !ts_sys::log::debug() || now < self.t_debug {
@@ -1387,6 +1854,12 @@ impl Swarm {
             self.good,
             self.bad
         );
+        let names = ["ссылка", "трекеры", "DHT", "другие пиры", "домашняя сеть", "позвонили сами"];
+        let of = |(name, o): (&str, api::Origins)| format!("{name} {}/{}/{}", o.known, o.met, o.active);
+        let all: Vec<String> = names.into_iter().zip(self.origins()).filter(|x| x.1 != Default::default()).map(of).collect();
+        if !all.is_empty() {
+            ts_sys::debug!("раздача {}: откуда пиры (известно/ответили/подключены): {}", self.tor.hash, all.join(", "));
+        }
     }
 
     pub fn list_peers(&mut self, now: u64) -> Vec<api::Peer> {
@@ -1402,21 +1875,31 @@ impl Swarm {
             useful: p.useful * BLOCK as u64,
             has: if known { p.have.iter().map(|w| w.count_ones()).sum::<u32>() as f32 / n as f32 } else { 0.0 },
             choked: p.choked,
+            origin: origin(p, &self.dialer),
         };
         self.peers.iter_mut().flatten().filter(|p| p.seated && !p.dead).map(one).collect()
     }
 
-    /// Закрыть всё. После возврата диск раздачи больше никто не трогает.
-    pub fn close(mut self, w: &mut Wire) {
+    /// Сколько места раздача занимает в кэше и когда ей пользовались, секунды; `was` — ответ на случай, если не знаем.
+    pub fn weight(&self, was: u64) -> (u64, u64) {
+        (self.held(), self.cx.sh.used.iter().map(|t| t.load(Relaxed)).max().filter(|t| *t > 0).unwrap_or(was))
+    }
+
+    /// Закрыть всё, кроме диска: его ждёт тот, кому отдали ответ.
+    pub fn close(mut self, w: &mut Wire) -> Left {
         self.tor.close();
         self.cx.sh.close();
         self.write();
         for p in self.peers.into_iter().flatten() {
             w.hang_up(p.via);
         }
-        self.disk.stop();
-        self.cx.sh.empty();
+        Left { disk: self.disk, stock: self.stock, sh: self.cx.sh }
     }
+}
+
+/// Кто назвал этого пира первым.
+fn origin(p: &Peer, d: &Dialer) -> Origin {
+    if p.call { d.all.get(&p.addr).map_or(Origin::Link, |c| c.origin) } else { Origin::Incoming }
 }
 
 /// Сколько пир не подтверждает отправленное; `None` — система этого не говорит.

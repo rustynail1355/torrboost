@@ -278,7 +278,7 @@ struct Fail {
 fn file(t: &Talk, job: &Job, torrent: &Torrent, n: usize, wait: Duration) -> Result<(), Fail> {
     let f = &torrent.files[n - 1];
     let fail = |why: String| Fail { why, dry: false, refused: false, closed: false };
-    let wrong = |why: &str| fail(fill(t.tr("upload_error"), &[&escape(&t.bot.api.plain(why))]));
+    let wrong = |why: &str| fail(fill(t.tr("upload_error"), &[&escape(&t.why(why))]));
     let (name, mut last, mut hungry) = (show::base(&f.path), String::new(), Duration::ZERO);
     for i in 0..TRIES {
         // За паузу раздача могла закрыться.

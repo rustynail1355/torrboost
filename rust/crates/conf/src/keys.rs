@@ -331,7 +331,19 @@ pub static KEYS: &[Key] = {
         key("cache.size", "64 MB", num(Size, "", 32. * MB, (1u64 << 50) as f64), Field::Num("CacheSize", 1.), Engine),
         key("cache.ahead", "95%", num(Number, "", 0.05, 1.), Field::Num("ReaderReadAHead", 0.01), Engine),
         key("cache.preload", "50%", num(Number, "", 0., 1.), Field::Num("PreloadCache", 0.01), Engine),
+        key("cache.next_episode", "32 MB", num(Size, "no", 0., 1024. * MB), NO, Engine),
         key("cache.clear_on_stop", "no", Yes, Field::Yes("RemoveCacheOnDrop"), Engine),
+        //
+        key("download.path", "", Path, NO, Now),
+        key("download.free", "1 GB", num(Size, "no", 0., (1u64 << 50) as f64), NO, Now),
+        key("download.active", "3", whole("no", 1., 100_000.), NO, Now),
+        key("download.max", "no", num(Rate, "no", 16. * KB, RATE_MAX), NO, Engine),
+        key("download.stalled", "5 min", num(Time, "no", 5., 30. * DAY), NO, Now),
+        key("download.retry", "30 min", time(5., 30. * DAY), NO, Now),
+        key("download.part", "no", Yes, NO, Now),
+        key("download.seeds", "3", whole("no", 1., 100_000.), NO, Now),
+        key("download.seed_ratio", "1", num(Number, "no", 0., 1000.), NO, Now),
+        key("download.seed_time", "24 h", num(Time, "no", 60., 3650. * DAY), NO, Now),
         //
         key("cpu.cores", "all", whole("all", 1., 1024.), NO, Restart),
         //

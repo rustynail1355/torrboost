@@ -2,7 +2,7 @@
 # Before the first start: mkdir -p config cache && chown 1000:1000 config cache
 services:
   torrserver:
-    image: torrserver-boost:3.1.0
+    image: torrserver-boost:3.2.0
     container_name: torrserver
     restart: unless-stopped          # нужно и для /shutdown: после него Docker поднимет сервер
     stop_grace_period: 25s

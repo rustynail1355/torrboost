@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ts_contract::{Chunk, Engine, Error, Hash, Phase, ReadOptions, Reader, Result, Source, Stats, Torrent};
 use ts_store::{Item, Recent, Store};
@@ -94,6 +94,9 @@ const PRELOAD_STUCK: Duration = Duration::from_secs(120);
 /// Запрос состояния продлевает жизнь раздачи не больше чем на столько.
 const ASK_WAIT: Duration = Duration::from_secs(60);
 
+/// На столько продлевает жизнь раздачи скачивание; напоминает оно о себе раз в секунду.
+const HOLD: Duration = Duration::from_secs(5);
+
 /// Открытая раздача: нужна ли она ещё кому-нибудь.
 struct Live {
     /// С какого времени ждут описание.
@@ -158,6 +161,8 @@ impl Reader for Watched {
     }
 }
 
+type Info = dyn Fn(Hash) -> Option<Vec<u8>> + Send + Sync;
+
 pub struct Library {
     engine: Option<Arc<dyn Engine>>,
     conf: Arc<ts_conf::Config>,
@@ -176,6 +181,10 @@ pub struct Library {
     /// Когда в журнал писали, что раздача из базы не открылась.
     failed: Mutex<Option<Instant>>,
     viewers: Arc<Viewers>,
+    /// Кому сказать, что раздача открылась. Зовётся под замком `live`.
+    pub opened: OnceLock<Box<dyn Fn(Hash) + Send + Sync>>,
+    /// Описание скачанной раздачи: она играет с диска и без пиров.
+    pub kept: OnceLock<Box<Info>>,
 }
 
 impl Library {
@@ -195,6 +204,8 @@ impl Library {
             own_port,
             failed: Mutex::default(),
             viewers: Arc::default(),
+            opened: OnceLock::new(),
+            kept: OnceLock::new(),
         }
     }
 
@@ -287,10 +298,14 @@ impl Library {
     /// Отдаёт раздачу качалке и запоминает карточку.
     fn launch(&self, live: &mut HashMap<Hash, Live>, mut src: Source, card: Card, save: bool) -> Result<()> {
         if src.info.is_empty() && self.engine()?.info(src.hash).is_none() {
-            src.info = self.recall(src.hash).unwrap_or_default();
+            let kept = || self.kept.get().and_then(|f| f(src.hash));
+            src.info = kept().or_else(|| self.recall(src.hash)).unwrap_or_default();
         }
         let (hash, trackers) = (src.hash, src.trackers.clone());
         self.engine()?.add(src)?;
+        if let Some(tell) = self.opened.get() {
+            tell(hash);
+        }
         let now = Instant::now();
         let until = now + self.idle().min(ASK_WAIT);
         let l = live.entry(hash).or_insert_with(|| Live {
@@ -463,6 +478,44 @@ impl Library {
         self.engine.as_ref()?.wait_info(hash, wait)
     }
 
+    /// Держит раздачу открытой ещё немного, хотя её никто не смотрит: её скачивают или раздают. Закрытую открывает —
+    /// из базы, а если её там нет, то из `src`.
+    pub fn hold(&self, hash: Hash, title: &str, src: impl FnOnce() -> Option<Source>) -> Result<()> {
+        self.raise(hash);
+        if self.get(hash).is_none() {
+            let src = src().ok_or(Error::NoTorrent)?;
+            let card = Card { title: title.into(), timestamp: unix(), ..Card::default() };
+            self.launch(&mut lock(&self.live), src, card, false)?;
+        }
+        if let Some(l) = lock(&self.live).get_mut(&hash) {
+            l.keep(Instant::now() + HOLD);
+            l.asked = Instant::now(); // описания ищем, пока раздача в очереди
+        }
+        Ok(())
+    }
+
+    /// Закрывает раздачу, которую открыли только ради списка файлов. Сохранённую, ту, что кто-то смотрит или греет, не трогает.
+    pub fn close_unused(&self, hash: Hash) -> Result<bool> {
+        let mut live = lock(&self.live);
+        let Some(l) = live.get(&hash) else { return Ok(false) };
+        let saved = self.stored(hash) || lock(&self.cards).get(&hash).is_some_and(|k| k.save);
+        if saved || Arc::strong_count(&l.readers) > 1 || self.get(hash).is_some_and(|t| t.stats.preload_size > 0) {
+            return Ok(false);
+        }
+        self.shut(hash, false)?;
+        live.remove(&hash);
+        Ok(true)
+    }
+
+    /// Трекеры открытой раздачи.
+    pub fn trackers(&self, hash: Hash) -> Vec<String> {
+        lock(&self.cards).get(&hash).map(|k| k.trackers.clone()).unwrap_or_default()
+    }
+
+    pub fn title(&self, hash: Hash) -> String {
+        self.card(hash).title
+    }
+
     fn keep(&self, hash: Hash, time: Duration) {
         if let Some(l) = lock(&self.live).get_mut(&hash) {
             l.keep(Instant::now() + time);
@@ -619,6 +672,11 @@ impl Library {
         let (all, id) = (self.viewers.clone(), self.viewers.next.fetch_add(1, Relaxed));
         lock(&all.last).insert(id, now);
         Ok(Box::new(Watched { r, _live: l.readers.clone(), all, id, told: now }))
+    }
+
+    /// Раздачи, у которых есть читатель, хотя бы и на паузе.
+    pub fn watched(&self) -> Vec<Hash> {
+        lock(&self.live).iter().filter(|(_, l)| Arc::strong_count(&l.readers) > 1).map(|(h, _)| *h).collect()
     }
 
     /// Сколько читателей открыто, с плеерами на паузе. 0 — никто не смотрит, помешать некому. Считаются все, кто

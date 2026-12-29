@@ -41,10 +41,7 @@ fn apply_word(a: Apply) -> &'static str {
 impl State {
     fn waits(&self, i: usize) -> bool {
         let val = |c: &crate::Conf| c.set[i].as_ref().map_or_else(|| usual(i), |l| l.val.clone());
-        // С ошибкой в этой строке качалка выключена, и включит её только перезапуск, даже если теперь там `all`.
-        let lost = |c: &crate::Conf| c.set[i].as_ref().is_some_and(|l| l.lost);
-        lost(&self.disk) != lost(&self.live)
-            || KEYS[i].field_name().is_none() && val(&self.disk) != val(&self.live)
+        KEYS[i].field_name().is_none() && val(&self.disk) != val(&self.live)
             || KEYS[i].field_name().is_some() && self.disk.set[i].as_ref().map(|l| &l.val) != self.live.set[i].as_ref().map(|l| &l.val)
     }
 }

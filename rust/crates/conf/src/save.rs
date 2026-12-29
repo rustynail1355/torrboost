@@ -373,7 +373,9 @@ impl Config {
                 Scope::Section(n) => section == n,
                 // Свои переменные нужны и строкам, которых сброс не трогает.
                 Scope::All => {
-                    it.key != VARS && !DANGER.contains(&it.key.as_str()) && !["network.proxy", "network.listen"].contains(&it.key.as_str())
+                    it.key != VARS
+                        && !DANGER.contains(&it.key.as_str())
+                        && !["network.proxy", "network.proxy_mode", "network.listen"].contains(&it.key.as_str())
                 }
             };
             let own = it.value != it.default || it.key == PRELOAD && it.source != "default";
@@ -480,13 +482,6 @@ impl Config {
                 bad.insert(name, "папка задаётся только в файле torrserver.conf".into());
                 continue;
             }
-            // В файле такая строка не даёт модулю запуститься, со страницы её просто не принимаем.
-            if (section.as_str(), key.as_str()) == ("dlna", "allow")
-                && let Err(e) = ts_allow::Allow::parse(val)
-            {
-                bad.insert(name, format!("Ошибка: {e}"));
-                continue;
-            }
             if name == "password.user" && val.contains(':') {
                 bad.insert(name, "в имени не должно быть двоеточия".into()); // браузер отделяет им пароль: войти не вышло бы
                 continue;
@@ -532,8 +527,9 @@ impl Config {
         for e in &edits {
             let name = format!("{}.{}", e.section, e.key);
             let written = ch.conf.lines.iter().any(|(k, v)| *k == name && *v == e.val && cut_comment(v) == v);
-            if !written || ch.conf.has_problem(&name) {
-                bad.insert(name, "такое значение в файл не записать".into());
+            let why = ch.conf.problems.iter().find(|p| p.name == name).map(|p| format!("Ошибка: {}", p.what));
+            if let Some(why) = why.or_else(|| (!written).then(|| "такое значение в файл не записать".into())) {
+                bad.insert(name, why);
             }
         }
         if !bad.is_empty() {
@@ -644,7 +640,7 @@ impl Config {
                 text.set(&Edit { section: section.into(), key: key.into(), val: now.unwrap_or_else(usual) });
             }
         }
-        // Пароль, включённый строкой с ошибкой, в строках не виден.
+        // Пароль действует и без своей строки в [modules]: возврат его не снимает.
         if password_on(&s.live, &s.secrets) && Conf::parse(&text.to_string()).modules.get("password") != Some(&true) {
             text.set(&Edit::new("modules.password", "yes"));
         }

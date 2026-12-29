@@ -38,7 +38,8 @@ Library categories: movie, tv, music, other (empty means uncategorized).
 Viewed status is per torrent file (1-based file_index), not per show. Use mark_viewed after the user watches something, and get_next_unwatched to pick the next TV episode from filenames (SxxEyy / 1x05 / Season N).
 Play URLs are ordinary HTTP links for VLC, mpv, or a browser. Prefer add_torrent with save=true so the torrent stays in the library.
 Do not wipe the library or shut down the server; those operations are not exposed here.
-Search (RuTor/Torznab) is optional and may be disabled in settings.";
+Search (RuTor/Torznab) is optional and may be disabled in settings.
+To install, configure or troubleshoot the server itself, read its manual on this same host: /llms.txt, then /manual.md (plain text, no password).";
 
 /// Метод, весть ли это без ответа, обязательны ли `params`.
 const METHODS: &[(&str, bool, bool)] = &[

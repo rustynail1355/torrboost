@@ -17,7 +17,7 @@ IFS=. read -r a b c <<< "${num%%[-+]*}"; code=$(((a * 10000 + b * 100 + c) * 10)
 mkdir -p "$W"/{res/values,gen,classes,dex,apk/assets,apk/lib/armeabi-v7a,apk/lib/arm64-v8a}
 cp -r res/. "$W/res/"
 echo "<resources><string name=\"app_name\">$name</string></resources>" > "$W/res/values/name.xml"
-sed -i "s#%s</string>#$repo</string>#" "$W"/res/values*/strings.xml
+python3 -I strings.py ../lang "$W/res" "$repo"
 $T/aapt2 compile --dir "$W/res" -o "$W/res.zip"
 $T/aapt2 link -I $JAR --manifest AndroidManifest.xml --rename-manifest-package "$id" --min-sdk-version 24 --target-sdk-version 36 \
   --version-code "$code" --version-name "$num" --java "$W/gen" -o "$W/app.apk" "$W/res.zip"

@@ -66,8 +66,6 @@ struct Row {
     head: bool,
     /// Выключенная строка образца: `#size = 64 MB`.
     off: bool,
-    /// `listen 10.8.0.2:50000` без знака «=»: имени у такой строки нет, но адрес задать хотели.
-    torn: bool,
 }
 
 pub struct Text {
@@ -115,7 +113,6 @@ impl Text {
                     row.key = row.key.to_lowercase(); // как при чтении
                 }
             }
-            row.torn = !row.off && row.section == "network" && row.key != "listen" && crate::conf::is_listen(s);
             row
         };
         self.lines.iter().map(row).collect()
@@ -140,7 +137,6 @@ impl Text {
     }
 
     pub fn set(&mut self, e: &Edit) {
-        self.mend(&e.section, &e.key);
         let rows = self.rows();
         let find = |off| rows.iter().position(|r| !r.head && r.section == e.section && r.key == e.key && r.off == off);
         match find(false).or_else(|| find(true)) {
@@ -180,17 +176,8 @@ impl Text {
         self.lines[i] = format!("#{}", self.lines[i].trim_start());
     }
 
-    /// Адрес для пиров задают заново: прежняя строка без «=» больше не должна останавливать закачку.
-    fn mend(&mut self, section: &str, key: &str) {
-        if (section, key) == ("network", "listen") {
-            let rows = self.rows();
-            (0..rows.len()).filter(|&i| rows[i].torn).for_each(|i| self.off(i));
-        }
-    }
-
     /// Выключает строку вместе с повторами ниже: действует обычное значение.
     pub fn unset(&mut self, name: &str) {
-        name.split_once('.').into_iter().for_each(|(s, k)| self.mend(s, k));
         for (i, r) in self.rows().iter().enumerate() {
             if !r.head && !r.off && name.split_once('.') == Some((r.section.as_str(), r.key.as_str())) {
                 self.off(i);

@@ -183,7 +183,7 @@ impl Seats {
 
 /// Почему пира можно отключить, не дожидаясь, пока он окажется самым медленным; меньше — хуже.
 fn complaint(p: &Peer, pick: &Pick, lim: &Limits, now: u64) -> Option<u8> {
-    if now - p.joined > SILENT && !pick.window(usize::MAX).any(|w| bit(&p.have, w)) {
+    if now - p.joined > SILENT && !pick.useful(&p.have) {
         Some(0) // нет нужных кусков; сначала пусть расскажет, что у него есть
     } else if p.speed.silent(lim.silent, now) {
         Some(1)
@@ -944,8 +944,8 @@ pub(crate) mod tests {
     fn corrupter_is_found() {
         let (a, b) = (IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4(std::net::Ipv4Addr::new(2, 2, 2, 2)));
         let mut x = Blame::default();
-        assert!(x.checked(&Checked { piece: 3, ok: false, sums: vec![1, 2] }, vec![a, b]).is_empty());
-        let bad = x.checked(&Checked { piece: 3, ok: true, sums: vec![1, 9] }, vec![a, a]);
+        assert!(x.checked(&Checked { piece: 3, ok: false, filed: false, sums: vec![1, 2] }, vec![a, b]).is_empty());
+        let bad = x.checked(&Checked { piece: 3, ok: true, filed: false, sums: vec![1, 9] }, vec![a, a]);
         assert_eq!(bad.into_iter().collect::<Vec<_>>(), [b]);
         assert!(x.idle());
     }
@@ -1096,7 +1096,7 @@ pub(crate) mod tests {
     }
 
     fn failed(sums: [u64; 3]) -> Checked {
-        Checked { piece: 0, ok: false, sums: sums.to_vec() }
+        Checked { piece: 0, ok: false, filed: false, sums: sums.to_vec() }
     }
 
     /// Кому сейчас поручен кусок 0 и начинать ли его заново.
@@ -1143,7 +1143,7 @@ pub(crate) mod tests {
             one = alone(&mut b, &mut v, T).0[0];
         }
         assert_ne!(one, m);
-        assert_eq!(b.checked(&Checked { piece: 0, ok: true, sums: vec![1, 1, 1] }, vec![one; 3]), HashSet::from([m]));
+        assert_eq!(b.checked(&Checked { piece: 0, ok: true, filed: false, sums: vec![1, 1, 1] }, vec![one; 3]), HashSet::from([m]));
     }
 
     /// Единственный раздающий с одним битым куском: остальное он отдаёт исправно, гнать его нельзя.

@@ -32,6 +32,10 @@ header b,.tab,.bk,.st span{white-space:nowrap;flex:none}header b{font-size:18px;
 .on{color:var(--acc);font-weight:600}
 .t img{width:34px;height:50px;object-fit:cover;background:var(--soft);margin-right:12px;flex:none}
 .pk{display:flex;flex-wrap:wrap;margin-bottom:8px}.pk>*{margin:0 8px 8px 0}.pk img{display:block;width:66px;height:99px;object-fit:cover;background:var(--soft);border-radius:4px}.pk>img{outline:2px solid var(--acc);outline-offset:1px}.pk button{border:0;padding:0}
+a.t{text-decoration:none;color:inherit;min-height:44px}
+.md{max-width:76ch}.md p,.md ul,.md ol{margin:0 0 10px}.md ol{padding-left:24px}.md li{margin-bottom:4px}.md a,.l .h a{color:var(--acc)}.md h1,.md h2,.md h3{scroll-margin-top:72px}.md h1{margin-bottom:12px}.md h2{margin:26px 0 8px;font-size:19px}.md h3{margin:20px 0 4px;font-size:16px;color:inherit}
+.md pre{margin:0 0 12px;white-space:pre;overflow-wrap:normal;word-wrap:normal}code{background:var(--soft);border-radius:4px;padding:0 4px;font-size:.92em}
+.mt{display:flex;flex-wrap:wrap}.mt a{margin:0 16px 4px 0;padding:6px 0}.md .tw{overflow-x:auto;margin-bottom:12px}.md .tw table{border-collapse:collapse;width:100%}.md .tw th,.md .tw td{text-align:left;vertical-align:top;padding:7px 14px 7px 0;border-bottom:1px solid var(--line);min-width:110px}
 #live{padding-bottom:10px}
 #map{margin-bottom:10px}#map canvas{display:block;width:100%}h3{margin:14px 0 2px;font-size:14px;color:var(--dim)}
 progress{display:block;width:100%;height:8px;margin:8px 0 6px;accent-color:var(--acc)}

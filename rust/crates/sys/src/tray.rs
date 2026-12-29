@@ -68,9 +68,9 @@ pub fn alert(title: &str, text: &str) {
     os::alert(title, text);
 }
 
-/// Windows говорит с человеком по-русски.
-pub fn russian() -> bool {
-    os::russian()
+/// На каком языке Windows говорит с человеком: `ru-RU`.
+pub fn language() -> String {
+    os::language()
 }
 
 /// Запускается ли при входе в Windows именно эта команда. Выключенное в диспетчере задач — не запускается.

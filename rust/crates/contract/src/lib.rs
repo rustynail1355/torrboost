@@ -7,6 +7,7 @@
 use std::fmt;
 use std::fs::File;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,6 +115,51 @@ pub struct Stats {
     /// Предзагрузка: сколько просили и сколько уже есть.
     pub preload_size: u64,
     pub preloaded: u64,
+    /// Откуда узнали о пирах, по порядку `Origin::ALL`.
+    pub origins: [Origins; 6],
+}
+
+/// Кто первым назвал адрес пира. Тот же адрес потом могли назвать и другие.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    /// Из ссылки, файла .torrent или от приложения.
+    #[default]
+    Link,
+    Tracker,
+    Dht,
+    /// Другой пир.
+    Pex,
+    /// Сосед по домашней сети.
+    Lpd,
+    /// Позвонил сам.
+    Incoming,
+}
+
+impl Origin {
+    pub const ALL: [Origin; 6] = [Origin::Link, Origin::Tracker, Origin::Dht, Origin::Pex, Origin::Lpd, Origin::Incoming];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Origin::Link => "link",
+            Origin::Tracker => "tracker",
+            Origin::Dht => "dht",
+            Origin::Pex => "pex",
+            Origin::Lpd => "lpd",
+            Origin::Incoming => "incoming",
+        }
+    }
+}
+
+/// Пиры из одного источника.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Origins {
+    /// Сколько адресов помним сейчас.
+    pub known: u32,
+    /// Сколько поздоровались с нами с начала раздачи: это и есть живые. Повторы не в счёт, соседи за одним IP,
+    /// которые звонят сами, сходят за одного.
+    pub met: u32,
+    /// Сколько подключено сейчас.
+    pub active: u32,
 }
 
 /// Один подключённый пир, для веб-страницы и разбора пауз.
@@ -130,6 +176,18 @@ pub struct Peer {
     pub has: f32,
     /// Он не разрешает качать.
     pub choked: bool,
+    pub origin: Origin,
+}
+
+/// Трекер раздачи, для веб-страницы.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tracker {
+    /// Только имя и порт: в полном адресе бывает личный ключ.
+    pub host: String,
+    /// Ответил ли в последний раз; `None` — ещё ждём.
+    pub ok: Option<bool>,
+    /// Через сколько спросим снова.
+    pub next: Option<Duration>,
 }
 
 /// Кэш одной раздачи. Кусков, которых в кэше нет, в списке нет.
@@ -160,6 +218,82 @@ pub struct Window {
     pub first: u32,
     pub at: u32,
     pub last: u32,
+}
+
+/// Что и куда скачать обычными файлами.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keep {
+    /// В том порядке, в каком качать.
+    pub files: Vec<KeepFile>,
+    /// От этих файлов отказались: они ещё лежат на диске, и куски на границе с ними надо сначала сберечь.
+    pub gone: Vec<KeepFile>,
+    /// Начатый файл носит имя с `.part`, а не сразу своё.
+    pub part: bool,
+    /// Папка, внутри которой всё это лежит. Её нет — диск не подключён, сами не создаём.
+    pub root: PathBuf,
+    /// Папка кусков, которые заходят в невыбранный файл: без чужой части кусок не проверить и не раздать.
+    pub edges: PathBuf,
+    /// Файл, где записано, какие куски уже проверены.
+    pub map: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeepFile {
+    /// Номер с единицы, как в `Torrent::files`.
+    pub file: usize,
+    /// Имя готового файла.
+    pub path: PathBuf,
+}
+
+/// Почему скачивание стоит.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeepTrouble {
+    /// Кончилось место на диске.
+    Full,
+    /// Скачанного нет на месте: файл унесли или диск не подключён.
+    Missing(PathBuf),
+    Io(String),
+}
+
+impl fmt::Display for KeepTrouble {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            KeepTrouble::Full => f.write_str("на диске кончилось место"),
+            KeepTrouble::Missing(p) => write!(f, "нет на месте: {}", p.display()),
+            KeepTrouble::Io(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Что делать с раздачей, которую качают в файлы, кроме просмотра.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Load {
+    #[default]
+    Off,
+    /// Качать, пока это не мешает просмотру.
+    Download,
+    /// Отдавать всем, кто просит, пока никто не смотрит.
+    Seed,
+}
+
+/// Как идёт скачивание в файлы.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept {
+    /// Номера файлов в том порядке, в каком их просили.
+    pub ids: Vec<usize>,
+    /// Сколько байт каждого из них уже есть и готов ли он.
+    pub files: Vec<(u64, bool)>,
+    /// Просмотр качать не мешает: нет данных — значит, их нет у пиров.
+    pub calm: bool,
+    /// Что лежит на диске, уже известно; до этого числа неполные.
+    pub ready: bool,
+    pub trouble: Option<KeepTrouble>,
+    /// Осталось перечитать байт: идёт полная проверка.
+    pub checking: u64,
+    /// Сколько полных проверок уже закончилось.
+    pub checked: u32,
+    /// Номер просьбы: у новой счёт проверок свой.
+    pub turn: u64,
 }
 
 /// Кусок файла раздачи, готовый к отправке.
@@ -213,6 +347,25 @@ pub trait Engine: Send + Sync {
     /// `size` 0 — отменяет. Когда она закончена или отменена, `preload_size` снова 0.
     fn preload(&self, hash: Hash, file: usize, size: u64) -> Result<()>;
 
+    /// Скачивать раздачу в обычные файлы. Скачанное играет и раздаётся прямо из них, в кэше места не занимает. Повтор той же
+    /// просьбы после беды проверяет её заново. Выбор файлов может меняться, но те, от которых отказались, надо назвать в
+    /// `gone`; стирает их тот, кто просил, когда новая просьба готова. Само скачивание включает `load`. Действует, пока
+    /// раздача открыта.
+    fn keep(&self, _hash: Hash, _what: &Keep) -> Result<()> {
+        Err(Error::Unsupported("скачивание не поддерживается"))
+    }
+    fn load(&self, _hash: Hash, _how: Load) -> Result<()> {
+        Err(Error::Unsupported("скачивание не поддерживается"))
+    }
+    /// `None` — раздача закрыта или скачивать её не просили.
+    fn kept(&self, _hash: Hash) -> Option<Kept> {
+        None
+    }
+    /// Перечитать всё скачанное; испорченное скачается заново.
+    fn recheck(&self, _hash: Hash) -> Result<()> {
+        Err(Error::Unsupported("скачивание не поддерживается"))
+    }
+
     /// Проверка скорости с пирами: снимает ограничения приёма для одной раздачи и качает её без
     /// плеера, пока не выйдет время или объём. `max` 0 — прервать. Вторая сразу — ошибка. Потом ограничения возвращаются сами; ход виден в `Stats`.
     fn speed_test(&self, hash: Hash, time: Duration, max: u64) -> Result<()>;
@@ -224,6 +377,10 @@ pub trait Engine: Send + Sync {
         None
     }
     fn peers(&self, hash: Hash) -> Option<Vec<Peer>>;
+    /// Трекеры раздачи и как они отвечают.
+    fn trackers(&self, _hash: Hash) -> Option<Vec<Tracker>> {
+        None
+    }
     fn cache(&self, hash: Hash) -> Option<Cache>;
 
     /// Новые настройки на ходу. `false` — часть из них подействует только после перезапуска качалки.
@@ -284,6 +441,8 @@ pub struct Settings {
     pub cache_size: u64,
     /// Доля кэша впереди плеера, проценты.
     pub read_ahead: u8,
+    /// Сколько байт следующей серии скачать заранее, когда у текущей полный запас; 0 — не скачивать.
+    pub next_episode: u64,
     /// Удалять кэш на диске, когда раздача закрывается.
     pub clear_on_stop: bool,
     /// Файл памяти о хороших и плохих пирах.
@@ -301,6 +460,8 @@ pub struct Settings {
     /// Байт в секунду, 0 — без ограничения.
     pub down_limit: u64,
     pub up_limit: u64,
+    /// Предел только для скачивания в файлы; просмотра он не касается.
+    pub load_limit: u64,
     /// `None` — качать на полной скорости. `down_limit` действует и с правилами.
     pub pace: Option<Pace>,
     pub upload: bool,
@@ -514,6 +675,7 @@ impl Default for Settings {
             cache_dir: None,
             cache_size: 64 << 20,
             read_ahead: 95,
+            next_episode: 32 << 20,
             clear_on_stop: false,
             peers_file: None,
             blocklist: None,
@@ -523,6 +685,7 @@ impl Default for Settings {
             connections: 25,
             down_limit: 0,
             up_limit: 0,
+            load_limit: 0,
             pace: None,
             upload: true,
             tcp: true,
