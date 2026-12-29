@@ -50,7 +50,7 @@ This repository holds two versions built from the same code. The download engine
 | | Boost | Boost Mini |
 |---|---|---|
 | For whom | most people | those who watch in a separate player and want only the essentials |
-| What is inside | everything under "Features" | server, web page, full downloads, password |
+| What is inside | everything under "Features" | server, web page, manual, full downloads, password |
 | What is missing | — | HTTPS, DLNA, search, subtitles and transcoding in the browser, watched marks and resume positions in Kodi add-ons, network discovery and the other modules |
 | Docker image | about 33 MB | about 8.5 MB |
 | Memory with no torrents | 4.7 MB | 3.5 MB |
@@ -94,8 +94,12 @@ Open `http://localhost:8090`, or `http://computer-address:8090` from another dev
 - **Full downloads:** a film or a season as ordinary files in your folder. Watching comes first: the server downloads only while the viewer has enough buffered. Downloaded files play from the disk, without the internet. It turns on when you set the folder, which must already exist: the server does not create it. The "Downloads" tab on the page works like a torrent client: queue, speed, files, peers, trackers. Mini has it too.
 - **The next episode** starts downloading in advance and opens at once. It needs a cache of 384 MB, or 640 MB for torrents with 16 MB pieces, and does not work with the default 64 MB.
 - Speed that follows the buffer, if you turn it on: downloads fast while little is buffered ahead of the player, then eases off. You set the rules.
-- Web page in English and Russian: torrents, playback in the browser, settings with hints, a speed test.
-- **On from the start:** subtitles from the torrent, track information, discovery on the home network (apps find the server by themselves), site blocking (pages on your list cannot reach the server).
+- **Updating with a button:** Settings → "Update". The server downloads the new release from GitHub, checks its signature, waits until nobody is watching and tries it with your settings. If the new version does not start, the old one stays. On Windows, and on Linux if the server may write to its own folder, it installs the update itself; in Docker, on Android, in Mini and after `install.sh` the page tells you what to do. The server never looks for updates on its own. Version 3.1.0 and older have no such button: move to 3.2.0 by hand.
+- **The manual is inside the server,** on the "Manual" tab: installation, players, every setting, troubleshooting. It has a search and works without the internet. If an AI assistant sets the server up for you, give it the address `/llms.txt` on your server: it explains where to start.
+- Web page in English and Russian: torrents, playback in the browser, settings with hints, a speed test, and a check of the peer port, DHT, trackers and disk space.
+- **Your own language is one text file.** Copy `en.txt`, translate it, and the page shows it without rebuilding the program: [how to translate](rust/lang/README.md).
+- **Recovers by itself:** if the connection drops during a film, the server notices in about 20 seconds and calls the peers again. If a power cut empties the settings file, the last working settings come back.
+- **On from the start:** subtitles and soundtracks that are separate files in the torrent, track information, discovery on the home network (apps find the server by themselves), site blocking (pages on your list cannot reach the server).
 - **Optional:** password, HTTPS, DLNA, Telegram bot, search in Rutor, Jackett and Prowlarr, TMDB posters, the Media Station X app for TVs, WebDAV network folder, a folder on a Linux disk, a watched folder for .torrent files, transcoding for browsers, access for AI assistants, API description.
 
 Track information needs `ffprobe`, transcoding needs `ffmpeg`. The Docker image of the full version already has both. Their memory is capped, but the cap does not work on Linux kernels older than 4.7.
@@ -112,7 +116,7 @@ We compared features with MatriX.152 by running the two servers side by side. Al
 - **Watched marks are kept for 30 days.** You can change that; 0 means forever.
 - **The Telegram bot** answers only `/id` while its list of allowed people is empty.
 - **The watched .torrent folder** is not turned on by itself in Docker.
-- **The page has two languages** instead of seven.
+- **The page has two languages** instead of seven, but you can [add your own](rust/lang/README.md).
 - **There is no** installer for Windows and no Docker image for 32-bit ARM. On Linux a script installs the server as a systemd service, see [Run](#run).
 - **The version number is our own.** Some apps do not recognise it: TorrServer Adder and Melange do not connect, TorrServe on Android hides some features. For them, turn on `as_torrserver` on the page and the server will call itself a regular TorrServer.
 
@@ -130,6 +134,7 @@ Since 27 December 2026 the server has been running in my home on one mini PC: Li
 - **Installation on Linux as a service** was tested only in a container with Debian 13.
 - **A real router and a VPN:** opening the port, reopening it after the router restarts, NAT-PMP and PCP, connection loss and binding to a VPN address were tested only on our test bench.
 - **Full downloads** were tried with live torrents on one mini PC only, in two short runs; long use and real Windows have not been tested. **The next episode** was confirmed only on our test bench with artificial torrents.
+- **The update button** was tested only on our test bench, for Windows through Wine. 3.2.0 is the first release that has it, so nobody has updated from GitHub with it yet.
 - **Firefox, Safari and real phones.**
 - **Apps.** TorrServe, Lampa and Kodi add-ons were checked by their code and requests; the apps themselves were not run. Soundtracks kept in separate files were not tried in Lampa itself either.
 - **Modules with real devices and services:** network discovery, DLNA, HTTPS and Media Station X on a TV, Telegram, Jackett, TMDB, transcoding with Lampa, WebDAV in Windows and macOS, AI assistants.
