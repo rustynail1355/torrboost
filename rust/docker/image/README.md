@@ -6,11 +6,11 @@
 
     docker pull ghcr.io/rustynail1355/torrboost
 
-Маленький образ — `ghcr.io/rustynail1355/torrboost-mini`. Процессор, `amd64` или `arm64`, Docker выберет сам. Метки: `latest` — последний выпуск, `3.3` — последний из 3.3.x, `3.3.0` — ровно этот. Образы — те же файлы, что приложены к [выпускам](https://github.com/rustynail1355/torrboost/releases); готовые образы есть с 3.3.0.
+Маленький образ — `ghcr.io/rustynail1355/torrboost-mini`. Процессор, `amd64` или `arm64`, Docker выберет сам. Метки: `latest` — последний выпуск, `3.3` — последний из 3.3.x, `3.3.1` — ровно этот. Образы — те же файлы, что приложены к [выпускам](https://github.com/rustynail1355/torrboost/releases); готовые образы есть с 3.3.1.
 
-Исходники всех программ образа лежат рядом, в метке `3.3.0-source`:
+Исходники всех программ образа лежат рядом, в метке `3.3.1-source`:
 
-    docker create --name src ghcr.io/rustynail1355/torrboost:3.3.0-source && docker cp src:/ sources && docker rm src
+    docker create --name src ghcr.io/rustynail1355/torrboost:3.3.1-source && docker cp src:/ sources && docker rm src
 
 Нет доступа к реестру — скачайте со страницы выпуска `torrserver-boost-…-docker-amd64.tar.gz` (для ARM — `arm64`), выполните `docker load < файл` и подставляйте в примерах ниже имя, которое она напечатает.
 
@@ -20,9 +20,9 @@
 
     ./build.sh docker
 
-Получатся `torrserver-boost:3.3.0` (для процессора этой машины), `…-amd64` и `…-arm64`; если собирать не с метки `v3.3.0`, к номеру добавится `-dev`. Образы остаются в вашем Docker, наружу ничего не отправляется.
+Получатся `torrserver-boost:3.3.1` (для процессора этой машины), `…-amd64` и `…-arm64`; если собирать не с метки `v3.3.1`, к номеру добавится `-dev`. Образы остаются в вашем Docker, наружу ничего не отправляется.
 
-На другую машину: `docker save torrserver-boost:3.3.0-arm64 | gzip > boost.tgz`, там `docker load < boost.tgz`.
+На другую машину: `docker save torrserver-boost:3.3.1-arm64 | gzip > boost.tgz`, там `docker load < boost.tgz`.
 
 Маленький образ, TorrBoost Mini: `./build.sh mini`, получится `torrserver-boost-mini`. В нём сервер, веб-страница и пароль; остальных модулей, `ffmpeg` и `ffprobe` нет, папки и запуск те же. Переменные этих модулей (`TS_WEBDAV_ENABLE`, `TS_TORR_DIR`, `TS_FUSE_PATH`, `TS_TELEGRAM_TOKEN`) не действуют, об этом сказано в журнале. С `TS_SSL_ENABLE=1` или с белым списком адресов в `settings.json` он не запустится: ни HTTPS, ни этого списка в нём нет.
 
@@ -50,7 +50,7 @@
 | `/opt/ts/config` | настройки (`torrserver.conf`, `settings.json`), список раздач (`torrents`), отметки «просмотрено» (`viewed.json`), описания недавно открытых раздач (`recent`). Подключите её, иначе всё это пропадёт вместе с контейнером |
 | `/cache` | место для кэша на диске; пока кэш в памяти, пустая |
 
-При первом запуске в папке настроек появляется `torrserver.conf` со всеми строками и пояснениями, пока выключенными. Кэш на диске включают три строки:
+При первом запуске в папке настроек появляется `torrserver.conf` со всеми строками и пояснениями, пока выключенными. Пояснения английские, с `-e LANG=ru` — русские; файл, который там уже есть, не меняется. Кэш на диске включают три строки:
 
     [cache]
     place = disk

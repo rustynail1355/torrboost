@@ -1,6 +1,6 @@
 //! Подсказка `--help`. Слова лежат в `lang/*.txt`, раздел `[help]`, а здесь — какие ключи есть и в каком порядке.
 
-use crate::{absent, version};
+use crate::{absent, swap, version};
 use std::io::Write;
 
 /// Ключи, имя пояснения и имя слова, которое стоит на месте значения.
@@ -60,13 +60,19 @@ pub fn show(asked: Option<&str>) {
     let _ = std::io::stdout().write_all(text(lang).as_bytes());
 }
 
+/// Ответ на ключ запуска — на языке системы, журнал остаётся русским. Проба новой версии тоже говорит по-русски: её
+/// слова показывает страница и переводит их сама.
+pub fn say(text: &str) -> String {
+    if std::env::args().any(|a| a == swap::TRIAL) { text.into() } else { ts_lang::error(language(), text) }
+}
+
 /// `ru_RU.UTF-8` → `ru`.
 fn pick(want: &str) -> &'static str {
     ts_lang::pick(&want.split(['.', '@']).next().unwrap_or("").replace('_', "-"))
 }
 
 /// Переменные — в том порядке, в каком их читают программы Linux. В Windows их обычно нет, там спрашиваем систему.
-fn language() -> &'static str {
+pub fn language() -> &'static str {
     let set = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty());
     pick(&set.unwrap_or_else(ts_sys::tray::language))
 }

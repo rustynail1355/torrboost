@@ -89,7 +89,7 @@ if [ "${1:-}" != --inside ]; then
   esac
   # Mini — те же исходники и тот же Dockerfile, другой набор признаков и другая его часть.
   name=torrserver-boost title="TorrBoost" stage=full progs="linux-amd64 linux-arm64"
-  if [ "$1" = mini ]; then name=torrserver-boost-mini title="TorrBoost Mini" stage=mini progs="mini-linux-amd64 mini-linux-arm64"; mkdir -p out; docker/image/mini-conf.sh > out/torrserver-mini.conf; fi
+  if [ "$1" = mini ]; then name=torrserver-boost-mini title="TorrBoost Mini" stage=mini progs="mini-linux-amd64 mini-linux-arm64"; mkdir -p out; docker/image/mini-conf.sh > out/torrserver-mini.conf; docker/image/mini-conf.sh ru > out/torrserver-mini.ru.conf; fi
   inside $progs
   inside licenses; cp ../LICENSE out/licenses/
   # Адрес исходников должен быть и в самом образе: из реестра его берут без страницы выпуска.

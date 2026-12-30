@@ -33,6 +33,23 @@ close = Close
 del = Delete
 # The Delete button after the first press.
 sure = Really delete?
+# “Delete” was pressed for a torrent that is partly downloaded to files.
+delask = Delete “{name}”? It has {size} on the disk.
+delblind = Delete “{name}”? It is not known yet how much of it is on the disk.
+delpart = Unfinished files are erased in any case.
+delkeep = Delete, keep the files
+delsome = Delete, keep finished files
+delwipe = Delete together with the files
+delkept = Deleted, the files stay on the disk
+# The “Delete all torrents” button and what came of it. {names} is a list of titles.
+wiping = Deleting…
+wipeask = Delete all torrents? Torrents with files on the disk: {count}, {size} in total.
+wipeblind = Delete all torrents? Torrents with files on the disk: {count}. It is not known yet how much is downloaded in total.
+wipedn = Torrents deleted: {count}.
+wipelost = Still in the list: {names}. Their files are not in place, is the disk disconnected? Connect it and delete again. Or remove them from the list only: the files stay on the disk.
+wipekept = Not deleted: {names}.
+wipestays = These files were not erased, erase them yourself: {names}.
+wipemore = and {count} more
 # Button: load the beginning of the file in advance.
 early = Preload
 dl = Download
@@ -226,7 +243,7 @@ nolink = This torrent has no link
 noplay = The browser cannot play this format. Copy the link and open it in VLC or another player.
 danger = Reset, delete and shut down
 wipe = Delete all torrents
-wipeh = The list and the cache are cleared for good.
+wipeh = The list and the cache are cleared for good. Downloads of these torrents are cancelled. If there are downloaded files on the disk, we ask whether to keep or erase them.
 stoph = Playback stops for everyone. You cannot start the server from here.
 stopped = The server is shutting down
 langh = To add a language, put a translation file such as de.txt into the lang folder next to torrserver.conf. It will appear in this list.
@@ -1680,3 +1697,15 @@ e349 = this Windows has no desktop
 e350 = the path is too long, Windows runs commands of up to {1} characters
 e351 = there is nothing to open a browser with
 e360 = use a percentage from 0 to 100% or a size, for example 200 MB
+
+## Answers to launch options, in a terminal
+e370 = the download was added after the question
+e361 = unknown option {1}
+e362 = {1}: a value is needed
+e363 = a number of bytes is needed
+e364 = {1}: the path contains characters that are not UTF-8
+e365 = launch option for {1}: {2}
+e366 = {1}: the --ssl option is needed too, without it HTTPS is off
+e367 = the settings were not reset: {1}
+e368 = there are no settings files here, name the folder with the --path option
+e369 = The settings in {1} are back to defaults, passwords too. The previous files are next to the new ones with the .bak ending. If the server is running, restart it; the logins in accs.db were not touched.

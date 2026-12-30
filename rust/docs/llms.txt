@@ -28,4 +28,4 @@ The manual is long. Search it for the setting name written as `[section] name`, 
 - Ask the person before you change the password, `allow`, `listen` or the proxy, before you delete torrents or files, and before you expose the port to the internet. Do not open the port to the internet.
 - Copy `torrserver.conf` before editing it.
 - `secrets.json` and the password file hold secrets. Do not print or send them anywhere.
-- The settings file with every line and its default is [rust/torrserver.conf.example](https://github.com/rustynail1355/torrboost/blob/main/rust/torrserver.conf.example) on GitHub. Its comments are in Russian; the manual has the same in English.
+- The settings file with every line and its default is [rust/torrserver.conf.example](https://github.com/rustynail1355/torrboost/blob/main/rust/torrserver.conf.example) on GitHub; with Russian comments, [rust/torrserver.conf.ru.example](https://github.com/rustynail1355/torrboost/blob/main/rust/torrserver.conf.ru.example).

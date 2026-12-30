@@ -2,22 +2,26 @@
 //! Без них SignPath файл не подпишет, а Windows и антивирусы видят безымянную программу.
 use std::{env, fs, path::PathBuf, process::Command};
 
-const FULL: &str = "../../torrserver.conf.example";
+/// Образец на каждом языке: ключ для `MINI`, исходник, имя готового.
+const FULL: [(&str, &str, &str); 2] =
+    [("en", "../../torrserver.conf.example", "sample.conf"), ("ru", "../../torrserver.conf.ru.example", "sample.ru.conf")];
 /// Печатает образец Mini и для Docker, поэтому они не разойдутся.
 const MINI: &str = "../../docker/image/mini-conf.sh";
 
 /// Образец настроек, тот же, что в образе Docker: им заменяется пустой `torrserver.conf`.
 fn sample() {
-    println!("cargo:rerun-if-changed={FULL}");
     println!("cargo:rerun-if-changed={MINI}");
-    let text = if env::var_os("CARGO_FEATURE_FULL").is_some() {
-        fs::read(FULL).unwrap_or_else(|e| panic!("{FULL}: {e}"))
-    } else {
-        let made = Command::new("sh").arg(MINI).output().unwrap_or_else(|e| panic!("{MINI}: {e}"));
-        assert!(made.status.success() && !made.stdout.is_empty(), "{MINI} не сработал");
-        made.stdout
-    };
-    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("sample.conf"), text).unwrap();
+    for (lang, from, to) in FULL {
+        println!("cargo:rerun-if-changed={from}");
+        let text = if env::var_os("CARGO_FEATURE_FULL").is_some() {
+            fs::read(from).unwrap_or_else(|e| panic!("{from}: {e}"))
+        } else {
+            let made = Command::new("sh").args([MINI, lang]).output().unwrap_or_else(|e| panic!("{MINI}: {e}"));
+            assert!(made.status.success() && !made.stdout.is_empty(), "{MINI} не сработал");
+            made.stdout
+        };
+        fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(to), text).unwrap();
+    }
 }
 
 /// Откуда берётся новая версия и чьей подписи верить. Переменные — только для проверок на поддельном сервере

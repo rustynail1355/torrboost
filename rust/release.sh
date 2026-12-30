@@ -71,13 +71,13 @@ for f in linux-amd64 linux-arm64 linux-armv7 windows-amd64 android-arm64; do
   name=torrserver-boost-$short-$f; dir=$OUT/$name; ext=; [[ $f != windows* ]] || ext=.exe
   mkdir "$dir"
   cp "out/torrserver-$f$ext" "$dir/torrserver$ext"
-  cp ../LICENSE out/licenses/THIRD-PARTY.txt out/licenses/SOURCE.txt torrserver.conf.example "$dir/"
+  cp ../LICENSE out/licenses/THIRD-PARTY.txt out/licenses/SOURCE.txt torrserver.conf.example torrserver.conf.ru.example "$dir/"
   [[ $f != linux* ]] || cp -p linux/install.sh "$dir/"
   # Инструкция и указатель для ИИ-помощника, которому дали эту папку.
   cp docs/manual.md docs/manual.ru.md "$dir/"; cp docs/llms.txt "$dir/AGENTS.md"
   # Рядом с программой папки rust нет: образец настроек лежит тут же, остальное — в репозитории.
   for r in README.md README.ru.md; do
-    sed -e 's#\[rust/torrserver\.conf\.example\](rust/#[torrserver.conf.example](#' -e "s#](rust/#](${repo:-https://example.invalid}/blob/v${num%%-*}/rust/#g" "../$r" > "$dir/$r"
+    sed -e 's#\[rust/\(torrserver\.conf\.[a-z.]*example\)\](rust/#[\1](#' -e "s#](rust/#](${repo:-https://example.invalid}/blob/v${num%%-*}/rust/#g" "../$r" > "$dir/$r"
   done
   if [ -n "$ext" ]; then python3 -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2], sys.argv[3])' "$dir" "$OUT" "$name"
   else tar -C "$OUT" --owner=0 --group=0 -czf "$dir.tar.gz" "$name"; fi

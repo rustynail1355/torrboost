@@ -38,7 +38,7 @@ def release(tag, body, spoil="", ours=NAME):
     """Выпуск с программой `body` (файл в контейнере)."""
     d, pack = f"/www/download/v{tag}", f"{ours}-{tag}-linux-amd64"
     cut = f"truncate -s 100000 {pack}.tar.gz" if spoil == "cut" else f"sed -i 's/^./0/;s/^0\\(.\\)/f\\1/' SHA256SUMS" if spoil == "sum" else "true"
-    r = run(f"set -e; mkdir -p {d}/{pack}; cp {body} {d}/{pack}/torrserver; cp /src/torrserver.conf.example {d}/{pack}/; cd {d}; tar -czf {pack}.tar.gz {pack}; rm -r {pack}; cp /src/linux/install.sh .; "
+    r = run(f"set -e; mkdir -p {d}/{pack}; cp {body} {d}/{pack}/torrserver; cp /src/torrserver.conf*.example {d}/{pack}/; cd {d}; tar -czf {pack}.tar.gz {pack}; rm -r {pack}; cp /src/linux/install.sh .; "
             f"sha256sum *.tar.gz install.sh > SHA256SUMS; {cut}; mkdir -p /www/latest; ln -sfn {d} /www/latest/download")
     assert r[0] == 0, r
 
@@ -127,7 +127,7 @@ def main():
         r = run("sh /src/linux/install.sh remove"); ok("удаление: настройки остались", r[0] == 0 and run(f"test -e /var/lib/{NAME}/torrserver.conf -a ! -e /opt/{NAME} -a ! -e /etc/systemd/system/{NAME}.service")[0] == 0 and echo(secs=1) == "", r)
         # Взломанная служба оставила ссылку: root по ней писать не должен.
         run(f"rm /var/lib/{NAME}/torrserver.conf; ln -s /etc/cron.d/x /var/lib/{NAME}/torrserver.conf"); r = run(SH.replace(" sh", " sh -s -- --port 8099")); ok("по ссылке из папки службы root не пишет", run("test -e /etc/cron.d/x")[0] != 0, r)
-        run("sh /src/linux/install.sh remove; mkdir /arch; cp /ts /arch/torrserver; cp /src/linux/install.sh /src/torrserver.conf.example /arch/")
+        run("sh /src/linux/install.sh remove; mkdir /arch; cp /ts /arch/torrserver; cp /src/linux/install.sh /src/torrserver.conf*.example /arch/")
         run(f"rm -r /var/lib/{NAME}; busybox killall busybox"); r = run("cd /arch && sh install.sh --local --port 8097"); ok("из архива без сети, свой порт", r[0] == 0 and ":8097" in r[1] and echo(8097) != "", r)
         run("sh /arch/install.sh remove; busybox httpd -p 0.0.0.0:8090 -h /arch"); run(f"rm -r /var/lib/{NAME}")
         r = run("sh /arch/install.sh --local"); ok("порт занят: сказано, что делать", r[0] != 0 and "--port" in r[1] and "8090" in r[1], r)

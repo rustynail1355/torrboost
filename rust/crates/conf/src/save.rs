@@ -17,7 +17,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-const NEW: &str = "# Настройки TorrBoost. Все строки с пояснениями — в torrserver.conf.example.\n";
+const NEW: &str =
+    "# TorrBoost settings. All the lines explained: torrserver.conf.example. Все строки с пояснениями: torrserver.conf.ru.example.\n";
 
 /// Настройки из нескольких строк: на странице это одно поле.
 pub(crate) const RULES: &str = "speed.rules";

@@ -72,8 +72,9 @@ pub fn hidden(c: &mut Command, yes: bool) {
     }
 }
 
-/// Ставит `new` на место `exe`, прежняя программа остаётся в `prev`. Ошибка — на месте прежняя.
-pub fn replace_program(exe: &Path, new: &Path, prev: &Path) -> io::Result<()> {
+/// Ставит `new` на место `exe`, прежняя программа остаётся в `prev`. Ошибка — на месте прежняя; вместе с ней файл, который
+/// помешал.
+pub fn replace_program(exe: &Path, new: &Path, prev: &Path) -> Result<(), (PathBuf, io::Error)> {
     os::replace_program(exe, new, prev)
 }
 
@@ -96,6 +97,24 @@ mod tests {
         assert_eq!(find_program(name).unwrap().file_name(), me.file_name());
         let c = command(&me);
         assert!(c.get_envs().all(|(k, _)| k != "CARGO_MANIFEST_DIR"));
+    }
+
+    /// Прежнюю программу держит другая: мешает она, а не та, что работает.
+    #[cfg(windows)]
+    #[test]
+    fn names_the_busy_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("ts-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [exe, new, prev] = ["a", "a.new", "a.prev"].map(|n| dir.join(n));
+        [&exe, &new, &prev].iter().for_each(|p| std::fs::write(p, "1").unwrap());
+        for busy in [&prev, &exe] {
+            let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(busy).unwrap();
+            assert_eq!(&replace_program(&exe, &new, &prev).unwrap_err().0, busy);
+            drop(held);
+        }
+        assert!(exe.exists() && new.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

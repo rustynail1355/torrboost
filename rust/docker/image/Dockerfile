@@ -29,6 +29,7 @@ ARG TARGETARCH
 LABEL org.opencontainers.image.title="TorrBoost Mini" \
       org.opencontainers.image.licenses="GPL-3.0-only AND GPL-2.0-only AND BSD-2-Clause"
 COPY --chmod=0644 out/torrserver-mini.conf /usr/share/torrserver/torrserver.conf.example
+COPY --chmod=0644 out/torrserver-mini.ru.conf /usr/share/torrserver/torrserver.conf.ru.example
 COPY --chmod=0755 out/torrserver-mini-linux-$TARGETARCH /usr/bin/torrserver
 COPY --chmod=0644 docker/image/LICENSE.mini.md /usr/share/licenses/LICENSE.md
 COPY --chmod=0644 out/ffmpeg/licenses/COPYING.GPLv2 /usr/share/licenses/torrserver/COPYING.GPLv2
@@ -39,7 +40,7 @@ ARG TARGETARCH
 LABEL org.opencontainers.image.title="TorrBoost" \
       org.opencontainers.image.licenses="GPL-3.0-only AND GPL-2.0-only AND GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause"
 COPY --from=dirs --chmod=0755 /lic/ /usr/share/licenses/
-COPY --chmod=0644 torrserver.conf.example /usr/share/torrserver/
+COPY --chmod=0644 torrserver.conf.example torrserver.conf.ru.example /usr/share/torrserver/
 COPY --chmod=0755 out/torrserver-linux-$TARGETARCH /usr/bin/torrserver
 COPY --chmod=0644 docker/image/LICENSE.md /usr/share/licenses/
 # Для адресов /ffp. Отдельная программа под LGPL: тексты лицензий и ссылка на исходники — рядом.

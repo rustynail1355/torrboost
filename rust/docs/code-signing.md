@@ -10,7 +10,7 @@ Only `torrserver.exe`, the Windows program built from the source code in this re
 
 ## How a signed file will be made
 
-Versions 3.0.0, 3.0.1, 3.1.0, 3.2.0 and 3.3.0 were built on the maintainer's own machine and are not signed.
+Versions 3.0.0, 3.0.1, 3.1.0, 3.2.0, 3.3.0 and 3.3.1 were built on the maintainer's own machine and are not signed.
 
 1. A release gets a version tag. GitHub Actions builds `torrserver.exe` from that tag on GitHub's own servers: [workflow](https://github.com/rustynail1355/torrboost/blob/main/.github/workflows/windows.yml).
 2. The same workflow starts the program in Windows and checks its name and version.

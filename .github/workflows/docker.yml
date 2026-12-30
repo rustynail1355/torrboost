@@ -36,7 +36,7 @@ jobs:
           last=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           rust/docker/publish.sh files "${TAG#v}" "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" $([ "$last" != "$TAG" ] || echo latest) | tee -a "$GITHUB_STEP_SUMMARY"
-      # Новый пакет GitHub заводит закрытым, открыть его можно только на сайте и один раз: update.md, «Выпуск».
+      # Закрытый образ открывают на сайте: update.md, «Выпуск».
       - name: Check anonymous pull
         run: |
           docker logout ghcr.io

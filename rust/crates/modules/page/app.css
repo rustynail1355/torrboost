@@ -49,7 +49,7 @@ progress{display:block;width:100%;height:8px;margin:8px 0 6px;accent-color:var(-
 .ck{border-left:4px solid var(--line);padding:2px 0 2px 12px;margin:12px 0;max-width:64ch}.ck.ok{border-color:var(--acc)}.ck.bad{border-color:var(--red)}.ck em{font-style:normal;font-size:14px;color:var(--dim);margin-left:6px}.ck.ok em{color:var(--acc)}.ck.bad em{color:var(--red)}
 textarea{padding:10px;resize:vertical;display:block}.s>textarea{grid-column:1/-1;margin-bottom:10px}
 .z{border:0;padding:0;color:var(--acc);grid-column:1/-1;justify-self:start;text-align:left}
-.box{border:1px solid var(--ink);border-radius:6px;padding:10px 12px;margin:0 0 12px;max-width:64ch}.box p{margin-bottom:8px}ul{margin:0 0 8px;padding-left:20px}
+.box{border:1px solid var(--ink);border-radius:6px;padding:10px 12px;margin:0 0 12px;max-width:64ch}.s+.box{margin-top:12px}.box p{margin-bottom:8px}ul{margin:0 0 8px;padding-left:20px}
 pre{margin:8px 8px 8px 0;padding:8px;background:var(--soft);overflow:auto;white-space:pre-wrap}
 #save ul,#save pre{max-height:32vh;overflow:auto;font-size:14px}#save p{margin:0 8px 8px 0;max-width:64ch}
 .sub{padding-left:16px;border-left:3px solid var(--line)}

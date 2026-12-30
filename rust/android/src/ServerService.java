@@ -211,6 +211,11 @@ public final class ServerService extends Service {
         return "";
     }
 
+    /** Язык приложения: на нём и образец настроек. */
+    private static String lang(Context c) {
+        return c.getResources().getConfiguration().getLocales().get(0).getLanguage();
+    }
+
     static String busy(Context c, int port) {
         int near = Port.near(port);
         return near == 0 ? c.getString(R.string.busy, port) : c.getString(R.string.busy_try, port, near);
@@ -229,7 +234,7 @@ public final class ServerService extends Service {
         File to = new File(dir(c), "torrserver.conf"), tmp = new File(dir(c), "torrserver.conf.app");
         String text = conf(c);
         // Сервер ещё ни разу не поднялся и образец с пояснениями не положил: берём такой же из APK.
-        if (text.isEmpty()) text = text(c.getAssets().open("torrserver.conf"));
+        if (text.isEmpty()) text = text(c.getAssets().open(lang(c).equals("ru") ? "torrserver.ru.conf" : "torrserver.conf"));
         try (FileOutputStream o = new FileOutputStream(tmp)) {
             o.write(Port.write(text, port).getBytes(StandardCharsets.UTF_8));
             o.getFD().sync();
@@ -263,6 +268,7 @@ public final class ServerService extends Service {
             ProcessBuilder b = new ProcessBuilder(getApplicationInfo().nativeLibraryDir + "/libtorrserver.so", "--path", dir.getPath());
             b.directory(dir).redirectErrorStream(true);
             b.environment().put("HOME", dir.getPath());
+            b.environment().put("LANG", lang(ServerService.this));
             b.environment().put("TMPDIR", getCacheDir().getPath());
             process = b.start();
         }

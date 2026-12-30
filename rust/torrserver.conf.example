@@ -1,306 +1,306 @@
-# torrserver.conf — настройки TorrBoost. Лежит в папке настроек (--path), рядом с settings.json.
-# Полная инструкция: вкладка «Инструкции» на странице сервера или адрес /manual.ru.md, без интернета. Сервер не запускается — torrserver --manual=ru
+# torrserver.conf — TorrBoost settings. It lives in the settings folder (--path), next to settings.json.
+# Full manual: the “Manual” tab on the server page or the address /manual.md, no internet needed. If the server does not start: torrserver --manual
 # AI assistants: start at http://SERVER:8090/llms.txt or run "torrserver --manual"; https://github.com/rustynail1355/torrboost/blob/main/rust/docs/manual.md
 #
-# Как пользоваться
-#   Строка с # в начале выключена, в ней показано обычное значение. Чтобы поменять, уберите # и впишите своё.
-#   Пока строка выключена, действует то, что задано в приложении (settings.json), а если и там пусто — обычное.
-#   То же самое меняется на веб-странице: она правит этот файл, пояснения остаются. Прошлый файл — рядом, с окончанием .bak.
-#   Пароли и ключи, введённые на странице, лежат отдельно, в secrets.json. Вписать их сюда тоже можно: строка отсюда важнее.
-#   Если файл окажется пустым, при запуске сервер вернёт в него последние рабочие настройки (копия — рядом, .last),
-#   а если копии нет, запишет этот образец. Вернуться к образцу самому: ключ --reset-settings.
-#   Если файл оборвётся на середине, действует то, что осталось, а прежний, целый, лежит рядом, .before.
-#   После правки руками перезапустите сервер. Без перезапуска, за несколько секунд, подхватываются names, max_file,
-#   keep_position, merge_playlist, viewed_days, as_torrserver, keep_ends, proxy, proxy_mode, а если правила until и then уже включены — и раздел [speed], кроме upload.
-#   Файл с новой ошибкой на ходу не берётся: действуют прежние настройки.
+# How to use it
+#   A line that starts with # is off and shows the default. To change it, remove the # and write your own value.
+#   While a line is off, the value set in an app (settings.json) applies, and if there is none, the default.
+#   The web page changes the same things: it edits this file and keeps the comments. The previous file stays next to it with the .bak ending.
+#   Passwords and keys entered on the page are kept separately, in secrets.json. You can write them here too: a line here takes priority.
+#   If the file turns out to be empty, at startup the server puts the last working settings back into it (the copy is next to it, .last),
+#   and if there is no copy, it writes this sample. To return to the sample yourself, use the option --reset-settings.
+#   If the file is cut off in the middle, what is left applies, and the previous whole one is next to it, .before.
+#   After editing by hand, restart the server. Without a restart, within a few seconds, it picks up names, max_file,
+#   keep_position, merge_playlist, viewed_days, as_torrserver, keep_ends, proxy, proxy_mode, and if the until and then rules are already on, the [speed] section too, except upload.
+#   A file with a new mistake is not picked up on the go: the previous settings stay in force.
 #
-# Если в строке ошибка
-#   Сервер всё равно запустится. Ошибочная строка возьмёт своё обычное значение, остальные будут действовать. Так с любой строкой, и с паролем тоже.
-#   В журнале при запуске будет написано, какая строка, что в ней не так и что взято вместо неё.
-#   Ошибка в правиле until или then выключает все эти правила: качаем на полной скорости.
-#   Поэтому ошибка может и открыть лишнее: в [modules] password — пароль спросим, только если он задан в [password];
-#   в listen — качаем через все сети, мимо VPN; в proxy — без прокси; в allow у DLNA — показываем всем, кого пускает сервер.
-#   После правки таких строк загляните в журнал или на страницу: там сказано, какая строка не принята.
-#   Ошибка в place или path переносит кэш в память, размер берётся из size, но не больше 60 % памяти.
+# If a line has a mistake
+#   The server starts anyway. The wrong line takes its default value, the others work. This is true for any line, the password included.
+#   At startup the log says which line it is, what is wrong with it and what was used instead.
+#   A mistake in an until or then rule turns all these rules off: downloading goes at full speed.
+#   So a mistake may also open too much: in [modules] password, a password is asked for only if it is set in [password];
+#   in listen, downloading goes through all networks, bypassing the VPN; in proxy, without the proxy; in allow of DLNA, everyone the server lets in will see the torrents.
+#   After editing such lines look at the log or at the page: they say which line was not accepted.
+#   A mistake in place or path moves the cache to memory, its size comes from size, but no more than 60 % of memory.
 #
-# Кто главнее
-#   Ключ запуска или переменная Docker, потом этот файл, потом settings.json.
-#   Приложение может поменять строку из файла на время: до перезапуска сервера.
+# What takes priority
+#   A launch option or a Docker variable, then this file, then settings.json.
+#   An app can change a line from this file for a while: until the server restarts.
 #
-# Что можно писать справа
-#   скорость   350 Mbit, 40 MB/s        время   5 min, 30 s, 1 h, 7 days
-#   объём      45 GB, 800 MB            доля    70% или 0.7
-#   да и нет   yes, no или y, n         расчёт  0.7 * internet, 2 * (100 Mbit + 5 MB/s)
+# What you can write on the right
+#   speed      350 Mbit, 40 MB/s        time         5 min, 30 s, 1 h, 7 days
+#   size       45 GB, 800 MB            share        70% or 0.7
+#   yes or no  yes, no or y, n          calculation  0.7 * internet, 2 * (100 Mbit + 5 MB/s)
 
 
-# ───────────── Свои переменные ─────────────
-# Впишите число один раз и используйте имя ниже. Имена любые, латиницей.
+# ───────────── Your own variables ─────────────
+# Write a number once and use its name below. Any names, in Latin letters.
 [vars]
-#internet = 100 Mbit            # скорость вашего интернета по тарифу
+#internet = 100 Mbit            # the speed of your internet plan
 
 
-# ───────────── Сервер: куда подключаются плеер и приложения ─────────────
+# ───────────── Server: where players and apps connect ─────────────
 [server]
-#port         = 8090            # порт, который вы указываете в плеере
-#listen       = all             # на каких адресах принимать подключения; можно перечислить через запятую
-#allow        = home            # кого пускать: home — только домашние сети; или список: 192.168.1.0/24, 10.0.0.5
-#names        =                # свои имена сервера, если открываете его не по адресу: tv.example.com. Домашние (nas, nuc.local) работают и так
-#idle_timeout = 30 s            # через сколько закрыть раздачу, если её никто не смотрит
-#responsive   = yes             # yes — отдавать видео сразу: перемотка около 0,3 с, но изредка возможна испорченная картинка; no — только проверенное: около 1,3 с и без порчи
-#max_file     = no              # не отдавать файлы больше этого размера, например 60 GB
-#keep_position = no             # помнить, на какой минуте остановились: место присылает приложение (Kodi с TorrSpy, Lampa); нужен модуль viewed
-#merge_playlist = no            # что в общем плейлисте /playlistall/all.m3u: no — список раздач, yes — сразу все их файлы одним списком
-#viewed_days  = 30              # сколько дней хранить отметку «просмотрено» и место остановки после последнего просмотра; 0 — бессрочно, как у TorrServer
-#read_only    = no              # ничего не записывать: ни раздачи, ни настройки
-#as_torrserver = no             # представляться приложениям обычным TorrServer: для тех, кто не узнаёт наш, например TorrServe на Android
+#port         = 8090            # the port you enter in the player
+#listen       = all             # which addresses accept connections; you can list several separated by commas
+#allow        = home            # who may connect: home means home networks only; or a list: 192.168.1.0/24, 10.0.0.5
+#names        =                 # the server's own names, if you open it not by address: tv.example.com. Home names (nas, nuc.local) work anyway
+#idle_timeout = 30 s            # when to close a torrent nobody is watching
+#responsive   = yes             # yes: send video at once, seeking takes about 0.3 s, but the picture may rarely glitch; no: only verified data, about 1.3 s and no glitches
+#max_file     = no              # do not serve files bigger than this, for example 60 GB
+#keep_position = no             # remember the minute where you stopped: the app sends it (Kodi with TorrSpy, Lampa); needs the viewed module
+#merge_playlist = no            # what is in the common playlist /playlistall/all.m3u: no is a list of torrents, yes is all their files in one list
+#viewed_days  = 30              # how many days to keep the watched mark and the stop position after the last viewing; 0 is forever, as in TorrServer
+#read_only    = no              # write nothing: neither torrents nor settings
+#as_torrserver = no             # introduce itself to apps as the regular TorrServer: for those that do not recognise ours, for example TorrServe on Android
 
 
-# ───────────── Модули: необязательные части сервера ─────────────
-# yes — включить, no — выключить, решает первая буква (кроме отказа от пароля). Выключенный модуль не работает в фоне.
-# То же самое переключается на веб-странице: она правит эти же строки.
+# ───────────── Modules: optional parts of the server ─────────────
+# yes turns on, no turns off, the first letter decides (except for turning the password off). A module that is off does nothing in the background.
+# The web page switches the same things: it edits these very lines.
 [modules]
-#web          = yes             # эта веб-страница; выключенную можно вернуть только отсюда
-#viewed       = yes             # отметки «просмотрено»: какие файлы раздачи уже открывали
-#password     = no              # спрашивать имя и пароль. Выключают только слова no, n, off, false, нет. Без этой строки или с ошибкой в ней спрашиваем, если пароль задан в [password]
-#search_rutor = no              # поиск по базе Rutor; база займёт около 280 МБ на диске
-#webdav       = no              # раздачи как сетевая папка (адрес /dav), только чтение
-#discovery    = yes             # объявлять сервер в домашней сети: приложения найдут его сами
-#subtitles    = yes             # отдавать приложениям субтитры и озвучки, которые лежат в раздаче отдельными файлами (адреса /subs и /audio)
-#mediainfo    = yes             # сведения о дорожках файла (адрес /ffp); нужна программа ffprobe, в Docker она есть
-#sitefilter   = yes             # не отвечать страницам сайтов из списка запрещённых
-#dlna         = no              # показывать раздачи телевизорам как медиасервер
-#search_torznab = no            # поиск через Jackett или Prowlarr; адрес и ключ — в разделе [search_torznab]
-#watch_folder = no              # добавлять раздачи из файлов .torrent, которые кладут в папку [watch_folder]
-#https        = no              # шифровать соединение: второй порт, по которому сервер открывается через https://
-#msx          = no              # раздачи в приложении Media Station X на телевизоре (адрес /msx)
-#fuse         = no              # раздачи как папка на диске этого компьютера, только Linux; папка — в разделе [fuse]
-#telegram     = no              # управлять сервером через своего бота в Telegram; ключ бота — в разделе [telegram]
-#tmdb         = no              # искать постеры при добавлении раздачи в базе TMDB; нужен свой ключ — в разделе [tmdb]
-#mcp          = no              # доступ для ИИ-помощников (адрес /mcp)
-#transcode    = no              # перекодировать звук и видео для браузеров (адрес /gst); нужна программа ffmpeg, в Docker она есть. Видео грузит процессор
-#api_docs     = no              # описание адресов сервера для разработчиков (адрес /swagger)
+#web          = yes             # this web page; once turned off, it can be brought back only from here
+#viewed       = yes             # watched marks: which files of a torrent were already opened
+#password     = no              # ask for a user name and password. Only the words no, n, off, false turn it off. Without this line, or with a mistake in it, a password is asked for if one is set in [password]
+#search_rutor = no              # search in the Rutor database; it takes about 280 MB on the disk
+#webdav       = no              # torrents as a network folder (address /dav), read only
+#discovery    = yes             # announce the server on the home network: apps will find it by themselves
+#subtitles    = yes             # give apps the subtitles and voice-overs that are separate files in the torrent (addresses /subs and /audio)
+#mediainfo    = yes             # details of the tracks of a file (address /ffp); needs the program ffprobe, Docker has it
+#sitefilter   = yes             # do not answer pages of the sites on the blocked list
+#dlna         = no              # show torrents to TVs as a media server
+#search_torznab = no            # search through Jackett or Prowlarr; the address and the key are in the [search_torznab] section
+#watch_folder = no              # add torrents from .torrent files put into the [watch_folder] folder
+#https        = no              # encrypt the connection: a second port where the server opens at https://
+#msx          = no              # torrents in the Media Station X app on a TV (address /msx)
+#fuse         = no              # torrents as a folder on the disk of this computer, Linux only; the folder is in the [fuse] section
+#telegram     = no              # control the server through your own Telegram bot; the bot token is in the [telegram] section
+#tmdb         = no              # look for posters in the TMDB database when a torrent is added; needs your own key, in the [tmdb] section
+#mcp          = no              # access for AI assistants (address /mcp)
+#transcode    = no              # transcode sound and video for browsers (address /gst); needs the program ffmpeg, Docker has it. Video is heavy on the processor
+#api_docs     = no              # description of the server addresses for developers (address /swagger)
 
 
-# ───────────── Остальные модули ─────────────
-# Каждый раздел действует, когда его модуль включён в [modules].
+# ───────────── Other modules ─────────────
+# Each section works when its module is turned on in [modules].
 [discovery]
-#name =                         # имя сервера в сети; пусто — TorrServer с именем компьютера
+#name =                         # the name of the server on the network; empty is TorrServer with the computer name
 
 [dlna]
-#name  =                        # имя на телевизоре; пусто — TorrServer с именем компьютера
-#allow = all                    # кому показывать раздачи: пусто или all — всем, кого пускает сервер; home — только домашним сетям; или список: 192.168.1.20, 192.168.2.0/24. Действует только на DLNA, страницу и приложения закрывает allow в [server]. Пароля у DLNA нет: если сервер открыт в интернет, поставьте home. С ошибкой в строке — all
+#name  =                        # the name on the TV; empty is TorrServer with the computer name
+#allow = all                    # who sees the torrents: empty or all is everyone the server lets in; home is home networks only; or a list: 192.168.1.20, 192.168.2.0/24. Covers DLNA only, the page and apps are covered by allow in [server]. DLNA has no password: if the server is open to the internet, set home. With a mistake in the line, all
 
 [search_torznab]
-#url        =                   # адрес, например http://192.168.1.10:9117/api/v2.0/indexers/all/results/torznab
-#key        =                   # ключ API: его показывает Jackett или Prowlarr
-#categories = 5000,2000         # где искать: 2000 — фильмы, 5000 — сериалы, all — везде
+#url        =                   # the address, for example http://192.168.1.10:9117/api/v2.0/indexers/all/results/torznab
+#key        =                   # the API key: Jackett or Prowlarr shows it
+#categories = 5000,2000         # where to search: 2000 is movies, 5000 is TV shows, all is everywhere
 
 [watch_folder]
-#path =                         # папка, полный путь. Добавленные файлы .torrent из неё удаляются. Со страницы не меняется
+#path =                         # the folder, full path. Added .torrent files are deleted from it. Cannot be changed from the page
 
 [https]
-#port       = 8091              # порт HTTPS
-#cert       =                   # файл сертификата, полный путь, задаётся только здесь; пусто или файла нет — сервер сделает свой, браузер о нём предупредит
-#key        =                   # файл ключа к сертификату
-#redirect   = no                # с обычного порта переводить на HTTPS
-#http_media = no                # но видео оставить и по обычному: телевизоры часто не принимают сертификат
-#only       = no                # совсем закрыть обычный порт
+#port       = 8091              # the HTTPS port
+#cert       =                   # the certificate file, full path, can be set only here; if empty or missing, the server makes its own and the browser warns about it
+#key        =                   # the key file of the certificate
+#redirect   = no                # redirect from the plain port to HTTPS
+#http_media = no                # but keep video on the plain port too: TVs often reject the certificate
+#only       = no                # close the plain port completely
 
 [msx]
-#sites  = tsmsx.yourok.ru, msx.benzac.de  # сайты приложения: могут ходить в интернет через сервер (/msx/proxy) и видеть папку folder
-#folder =                        # папка с фильмами для раздела «Мои файлы», полный путь. Со страницы не задаётся. Папка настроек через неё не видна
-#remove = no                     # разрешить сайтам приложения удалять раздачи по одной: кнопка «Удалить» в меню. Если такой сайт взломают, он сможет стереть ваш список
+#sites  = tsmsx.yourok.ru, msx.benzac.de  # sites of the app: they may reach the internet through the server (/msx/proxy) and see the folder from the folder line
+#folder =                        # a folder with films for the “My files” section, full path. Cannot be set from the page. The settings folder is not visible through it
+#remove = no                     # let the sites of the app remove torrents one by one: the “Remove” button in the menu. If such a site is hacked, it can erase your list
 
 [fuse]
-#path =                         # пустая папка, полный путь: в ней появятся раздачи. Со страницы не меняется
+#path =                         # an empty folder, full path: torrents will appear in it. Cannot be changed from the page
 
 [telegram]
-#token =                        # ключ бота от @BotFather. Кому бот отвечает — WhiteIds в файле tg.cfg рядом; пока там пусто, он отвечает только на /id
+#token =                        # the bot token from @BotFather. Who the bot answers is set by WhiteIds in the file tg.cfg next to this one; while it is empty, the bot answers only /id
 
 [tmdb]
-#key       =                    # ключ API: бесплатно на https://www.themoviedb.org/settings/api. Без него сервер в TMDB не обращается
-#url       = https://api.themoviedb.org  # адрес API или его зеркала
-#images    = https://image.tmdb.org      # откуда браузер берёт картинки
-#images_ru = https://imagetmdb.com       # то же, когда постер ищут по-русски
+#key       =                    # the API key: free at https://www.themoviedb.org/settings/api. Without it the server never contacts TMDB
+#url       = https://api.themoviedb.org  # the address of the API or of its mirror
+#images    = https://image.tmdb.org      # where the browser takes pictures from
+#images_ru = https://imagetmdb.com       # the same when a poster is searched for in Russian
 
 [transcode]
-#convert        =               # какое видео переводить в H.264, через запятую: h264, h265, av1, vp9, vp8, avi, hdr; no — никакое. Пусто — как задано приложением, обычно никакое: переводится только звук
-#keep_audio     = no            # какой звук отдавать как есть: ac3, eac3, opus, flac, mp3 — то, что ваш браузер играет сам. AAC не меняется никогда
-#bitrate        = 10000         # качество видео, кбит/с
-#audio_bitrate  = 256           # качество звука, кбит/с; для многоканального вдвое больше
-#audio_channels = 0             # каналов звука; 0 — как в фильме, 2 — стерео
-#gpu            = yes           # переводить видео на видеокарте, если получится
-#fast           = no            # быстрее, но хуже: для слабого процессора
-#subtitles      = yes           # показывать субтитры
-#max            = 4             # сколько зрителей сразу, до 16
+#convert        =               # which video to convert to H.264, separated by commas: h264, h265, av1, vp9, vp8, avi, hdr; no is none. Empty is as set by the app, usually none: only the sound is converted
+#keep_audio     = no            # which sound to send as is: ac3, eac3, opus, flac, mp3, whatever your browser plays itself. AAC is never changed
+#bitrate        = 10000         # video quality, kbit/s
+#audio_bitrate  = 256           # sound quality, kbit/s; twice as much for surround
+#audio_channels = 0             # sound channels; 0 is as in the film, 2 is stereo
+#gpu            = yes           # convert video on the graphics card when possible
+#fast           = no            # faster but worse: for a weak processor
+#subtitles      = yes           # show subtitles
+#max            = 4             # how many viewers at once, up to 16
 
 [sitefilter]
-#sites =                        # какие ещё сайты запретить, через запятую: example.com, example.org
+#sites =                        # which other sites to block, separated by commas: example.com, example.org
 
 
-# ───────────── Пароль ─────────────
-# Записанный пароль действует, пока в [modules] не стоит password = no. В самом разделе [password] строка password = no — это пароль «no», а не отказ. Уже добавленные фильмы плеер открывает и без пароля:
-# телевизоры его не спрашивают. Модуль dlna показывает раздачи тоже без пароля. Другие пользователи — в файле accs.db рядом с этим: {"имя": "пароль"}.
+# ───────────── Password ─────────────
+# A password written here works unless [modules] has password = no. In the [password] section itself the line password = no means the password “no”, not turning it off. Players open films that are already added without a password too:
+# TVs do not ask for it. The dlna module also shows torrents without a password. Other users are in the file accs.db next to this one: {"name": "password"}.
 [password]
-#user         = admin           # имя
-#open_search  = no              # поиск по раздачам (/search, /torznab/search) открыт и без пароля. Со страницы не меняется
-#password     =                 # пароль. Вписанный в другой раздел не действует, и сервер останется открытым. Если он пуст и нет accs.db, а в [modules] стоит password = yes, сервер не пустит никого. С пробелом и # — в кавычках: "мой #1"
+#user         = admin           # the user name
+#open_search  = no              # searching for torrents (/search, /torznab/search) is open without the password too. Cannot be changed from the page
+#password     =                 # the password. Written in another section it has no effect, and the server stays open. If it is empty, there is no accs.db and [modules] has password = yes, the server lets nobody in. With a space or # put it in quotes: "my #1"
 
 
-# ───────────── Скорость ─────────────
-# Без правил until и then качаем на полной скорости, как обычный TorrServer.
-# С правилами скорость зависит от запаса: сколько минут фильма уже скачано впереди плеера.
-# Пока плеер ждёт данных, правила не ограничивают: действует только max.
-# Мало запаса — качаем быстро, много — спокойно, чтобы не занимать весь интернет и не греть процессор.
+# ───────────── Speed ─────────────
+# Without until and then rules downloading goes at full speed, as in the regular TorrServer.
+# With rules the speed depends on the buffer: how many minutes of the film are already downloaded ahead of the player.
+# While the player is waiting for data the rules do not limit anything: only max applies.
+# A small buffer means downloading fast, a large one means going easy, so as not to take the whole internet connection or heat the processor.
 [speed]
-#max          = no              # общий потолок закачки на все раздачи вместе
-#upload       = no              # потолок отдачи другим
+#max          = no              # the common download limit for all torrents together
+#upload       = no              # the limit on uploading to others
 
-# Чтобы включить правила, впишите internet в [vars] и уберите # у четырёх строк:
-#until 5 min  = 0.7 * internet  # пока запас меньше 5 минут
-#until 10 min = 0.5 * internet  # пока меньше 10 минут; порог можно задать и объёмом: until 4 GB
-#then         = 1.5 * bitrate   # дальше, пока не заполнится кэш; bitrate — сколько занимает секунда фильма
-#smooth       = 2 min           # на каком отрезке запаса плавно переходить от одной скорости к другой
+# To turn the rules on, set internet in [vars] and remove the # from these four lines:
+#until 5 min  = 0.7 * internet  # while the buffer is below 5 minutes
+#until 10 min = 0.5 * internet  # while it is below 10 minutes; the threshold can also be a size: until 4 GB
+#then         = 1.5 * bitrate   # after that, until the cache is full; bitrate is how much one second of the film takes
+#smooth       = 2 min           # over how much buffer the speed changes smoothly from one rule to another
 
 
-# ───────────── Кэш: где лежит скачанная часть фильма ─────────────
+# ───────────── Cache: where the downloaded part of the film is kept ─────────────
 [cache]
-#place         = ram            # ram — в оперативной памяти, disk — на диске
-#path          =                # папка для кэша на диске, полный путь, например /cache; меняется и со страницы, из приложений и из бота
-#size          = 64 MB          # сколько места отвести на все раздачи вместе
-#ahead         = 95%            # какая часть кэша идёт вперёд от места просмотра; остальное хранится для перемотки назад.
-                                # Назад остаётся не меньше 10 секунд фильма, если они помещаются в кэш. 100% — всё вперёд
-#preload       = 50%            # сколько скачать до начала показа: размер (200 MB) или доля кэша (1%). Без этой строки — не больше 32 MB;
-                                # своё число действует как написано: 50% от большого кэша — долгий старт.
-                                # 50%, которые прислало приложение, своим числом не считаются
-#next_episode  = 32 MB          # сколько скачать от следующей серии заранее, чтобы включилась сразу; no — не скачивать. Без этой строки
-                                # действует, только если кэш от 512 MB, в памяти или на диске; своя строка — при любом кэше.
-                                # Качаем, когда у текущей есть запас в минуту, и занимаем не больше восьмой части кэша
-#clear_on_stop = no             # удалять кэш на диске, когда раздача закрывается или сервер останавливается
-# В памяти кэш никогда не займёт больше 60 % всей памяти: если вписать больше, возьмём 60 % и скажем об этом в журнале.
-# На диске размер любой. Если он больше самого диска, сервер предупредит, а когда место кончится, уменьшит кэш сам.
+#place         = ram            # ram is memory, disk is a disk
+#path          =                # the folder for the cache on disk, full path, for example /cache; can also be changed from the page, from apps and from the bot
+#size          = 64 MB          # how much space to give to all torrents together
+#ahead         = 95%            # which part of the cache goes ahead of the playback position; the rest is kept for rewinding.
+                                # At least 10 seconds of the film stay behind, if they fit in the cache. 100% is everything ahead
+#preload       = 50%            # how much to download before playback starts: a size (200 MB) or a share of the cache (1%). Without this line, no more than 32 MB;
+                                # your own number works as written: 50% of a large cache means a long start.
+                                # A 50% sent by an app does not count as your own number
+#next_episode  = 32 MB          # how much of the next episode to download in advance, so that it starts at once; no is nothing. Without this line
+                                # it works only with a cache of 512 MB or more, in memory or on disk; with your own line, with any cache.
+                                # It is downloaded when the current episode has a minute in reserve, and takes no more than an eighth of the cache
+#clear_on_stop = no             # erase the cache on disk when a torrent closes or the server stops
+# In memory the cache never takes more than 60 % of all memory: if you write more, the server takes 60 % and says so in the log.
+# On disk any size works. If it is bigger than the disk itself, the server warns you, and when space runs out, it shrinks the cache itself.
 
 
-# ───────────── Скачивание целиком: фильм или сезон обычными файлами ─────────────
-# Просмотр важнее: качаем и раздаём, только когда у того, кто смотрит, есть запас. Скачанное играет с диска, без интернета.
+# ───────────── Downloading whole torrents: a film or a season as ordinary files ─────────────
+# Watching comes first: the server downloads and seeds only when whoever is watching has data in reserve. What is downloaded plays from the disk, without the internet.
 [download]
-#path       =                   # куда скачивать, полный путь к существующей папке, например /films; пусто — скачивание выключено.
-                                # Меняется и со страницы. Без пароля её сменит любой в домашней сети и запишет файл в любую папку, доступную серверу
-#free       = 1 GB              # сколько места всегда оставлять на диске: станет меньше — скачивание подождёт; no — не оставлять
-#active     = 3                 # сколько раздач качать сразу, остальные ждут в очереди; no — все
-#max        = no                # предел скорости для всех закачек вместе, просмотра не касается
-#stalled    = 5 min             # столько без данных — место отдаём следующей раздаче; no — ждать сколько угодно
-#retry      = 30 min            # через сколько вернуться к раздаче без данных
-#part       = no                # помечать недокачанные файлы окончанием .part; без пометки проигрыватели покажут начатый файл как целый
-#seeds      = 3                 # сколько скачанных раздач отдавать сразу, остальные ждут; no — все
-#seed_ratio = 1                 # раздавать скачанное, пока не отдали во столько раз больше, чем скачали; no — не раздавать
-#seed_time  = 24 h              # но не дольше этого срока; no — без срока
+#path       =                   # where to download, full path to an existing folder, for example /films; empty means downloading is off.
+                                # Can also be changed from the page. Without a password anyone on the home network can change it and write a file to any folder the server can reach
+#free       = 1 GB              # how much space to always leave on the disk: if less is left, downloading waits; no leaves nothing
+#active     = 3                 # how many torrents to download at once, the rest wait in the queue; no is all
+#max        = no                # the speed limit for all downloads together, does not affect watching
+#stalled    = 5 min             # with no data for this long, the next torrent takes the place; no is wait as long as it takes
+#retry      = 30 min            # when to come back to a torrent that had no data
+#part       = no                # mark unfinished files with the .part ending; without the mark players show an unfinished file as a whole one
+#seeds      = 3                 # how many downloaded torrents to seed at once, the rest wait; no is all
+#seed_ratio = 1                 # seed until this many times the downloaded size is uploaded; no is do not seed
+#seed_time  = 24 h              # but no longer than this; no is no time limit
 
 
-# ───────────── Процессор ─────────────
+# ───────────── Processor ─────────────
 [cpu]
-#cores = all                    # сколько ядер можно занять; больше, чем есть, не станет; перекодирования это тоже касается
+#cores = all                    # how many cores may be used; it cannot be more than there are; this applies to transcoding too
 
 
-# ───────────── Пиры: люди, у которых мы качаем ─────────────
-# Запретить адреса: положите рядом с этим файлом файл blocklist, на строке — «название:1.2.3.4-1.2.3.9». Читается при запуске.
+# ───────────── Peers: the people we download from ─────────────
+# To block addresses, put a file named blocklist next to this one, with “name:1.2.3.4-1.2.3.9” on each line. It is read at startup.
 [peers]
-#connections = 25               # сколько пиров держать на одну раздачу; если скорости не хватает, сервер сам берёт до двух раз больше
-#port        = auto             # порт для входящих подключений; если открываете его на роутере, впишите число
-#upnp        = yes              # попросить роутер открыть этот порт самому: по UPnP, а не вышло — по NAT-PMP или PCP
-#upload      = yes              # отдавать скачанное другим; если выключить, многие пиры перестанут отдавать и вам
-#tcp         = yes              # обычные подключения
-#utp         = yes              # подключения uTP: через них доступно больше пиров
-#utp_buffer  = 4 MB             # запас на приём uTP, чтобы пакеты не терялись при большой скорости
-#dht         = yes              # искать пиров без трекера и отвечать другим узлам этой сети
-#pex         = yes              # узнавать о новых пирах от уже подключённых
-#lpd         = yes              # искать пиров в домашней сети; если сервер открыт только этому компьютеру, не действует
-#lpd_ipv6    = no               # то же по IPv6
-#ipv6        = no               # подключаться к пирам по IPv6
-#encrypt     = no               # только шифрованные подключения; пиров станет меньше
-#encrypt_incoming = no          # пиру, который звонит сам и умеет и с шифром, и без, отвечать с шифром: провайдеру труднее узнать торрент, процессор занят больше
-#plain_first = yes              # самим звонить пирам сначала без шифра, а с шифром — если так не приняли: процессор занят меньше, но провайдеру легче узнать торрент; при encrypt = yes не действует
+#connections = 25               # how many peers to keep for one torrent; if speed is short, the server takes up to twice as many by itself
+#port        = auto             # the port for incoming connections; if you open it on the router, write a number
+#upnp        = yes              # ask the router to open this port by itself: over UPnP, and if that fails, over NAT-PMP or PCP
+#upload      = yes              # share what is downloaded with others; turn it off and many peers will stop sending to you too
+#tcp         = yes              # ordinary connections
+#utp         = yes              # uTP connections: they make more peers available
+#utp_buffer  = 4 MB             # the receive buffer of uTP, so that packets are not lost at high speed
+#dht         = yes              # look for peers without a tracker and answer other nodes of this network
+#pex         = yes              # learn about new peers from those already connected
+#lpd         = yes              # look for peers on the home network; has no effect if the server is open to this computer only
+#lpd_ipv6    = no               # the same over IPv6
+#ipv6        = no               # connect to peers over IPv6
+#encrypt     = no               # encrypted connections only; there will be fewer peers
+#encrypt_incoming = no          # answer with encryption to a peer that calls by itself and can do both: it is harder for the provider to recognise a torrent, the processor is busier
+#plain_first = yes              # call peers without encryption first, and with it if that was not accepted: the processor is less busy, but it is easier for the provider to recognise a torrent; has no effect with encrypt = yes
 
 
-# ───────────── Трекеры: серверы, которые подсказывают пиров ─────────────
+# ───────────── Trackers: servers that tell where the peers are ─────────────
 [trackers]
-#mode    = add                  # add — добавлять общие трекеры к раздаче, replace — только общие, remove — без трекеров, keep — не трогать
-#list    = auto                 # откуда брать общие: auto — готовый список из интернета, no — не скачивать, или свой адрес https://… (не ответит — возьмём готовый); берём первые 40
-#extra   =                      # свои трекеры через запятую
-#refresh = 12 h                 # как часто обновлять скачанный список
+#mode    = add                  # add adds public trackers to the torrent, replace leaves only the public ones, remove leaves no trackers, keep changes nothing
+#list    = auto                 # where to take the public ones from: auto is a ready list from the internet, no is do not download, or your own address https://… (if it does not answer, the ready one is used); the first 40 are taken
+#extra   =                      # your own trackers separated by commas
+#refresh = 12 h                 # how often to update the downloaded list
 
 
-# ───────────── Знакомые пиры ─────────────
-# Сервер запоминает, кто отдавал быстро, а кто молчал или присылал испорченные данные.
-# Быстрых зовёт первыми, молчунов последними, с испорченными данными не связывается.
+# ───────────── Known peers ─────────────
+# The server remembers who sent fast, and who was silent or sent damaged data.
+# It calls the fast ones first, the silent ones last, and never connects to those with damaged data.
 [known_peers]
-#save         = yes             # хранить память, и узлы DHT тоже, в файле peers.txt рядом с настройками; no — помнить до остановки сервера
-#good_speed   = 1 MB/s          # с какой скорости считать пира хорошим
-#good_queue   = 64              # сколько блоков по 16 КБ сразу просить у хорошего
-#dead_after   = 3               # сколько раз пир должен промолчать, чтобы попасть в плохие
-#keep         = 7 days          # сколько помнить; для плохих с каждым разом вдвое дольше
-#keep_max     = 90 days         # но не дольше этого
-#dropped      = 30 min          # сколько не звать того, кого отключили за медленную отдачу
-#size         = 300             # сколько хороших и сколько плохих помнить
+#save         = yes             # keep this memory, and the DHT nodes too, in the file peers.txt next to the settings; no is remember until the server stops
+#good_speed   = 1 MB/s          # from what speed a peer counts as good
+#good_queue   = 64              # how many 16 KB blocks to ask a good one for at once
+#dead_after   = 3               # how many times a peer must stay silent to get into the bad ones
+#keep         = 7 days          # how long to remember; for bad ones the time doubles each time
+#keep_max     = 90 days         # but no longer than this
+#dropped      = 30 min          # how long not to call one that was disconnected for sending slowly
+#size         = 300             # how many good and how many bad ones to remember
 
 
-# ───────────── Сеть ─────────────
+# ───────────── Network ─────────────
 [network]
-#proxy       =                  # прокси, например socks5://user:password@127.0.0.1:1080. С ошибкой в адресе качаем без прокси
-#                              бывает socks5, socks4, http и https (https — только для трекеров)
-#proxy_mode  = tracker          # что пускать через прокси: tracker — только трекеры http и https, peers — ещё и пиров, full — всё
-#                              tracker и peers: имя трекера проверяет сервер, но прокси узнаёт его ещё раз сам. Если прокси стоит в вашей сети
-#                              и пускает к домашним адресам, вредный торрент может послать запрос домашнему устройству: закройте их в самом прокси;
-#                              peers и full: пиры только по TCP через прокси, без uTP, DHT, UPnP и входящих, иначе они прошли бы мимо;
-#                              peers: трекеры udp:// по-прежнему напрямую и видят ваш адрес, как в TorrServer;
-#                              full: ещё без трекеров udp:// и без базы Rutor; имена узнаёт сам прокси, поэтому, если он стоит в вашей
-#                              сети, вредный торрент может послать запрос домашнему устройству (имя вида 192.168.1.1.nip.io)
-#                              строже, чем в TorrServer: там DHT и трекеры udp:// даже в full идут напрямую и показывают ваш адрес
-#listen      = all              # адрес и порт для пиров, если на машине несколько сетей, например 192.168.1.10:50000
-#                              если вписан адрес, с него идут и звонки пирам, и запросы ко всем трекерам, кроме идущих через прокси
-#                              если такого адреса сейчас нет (не поднят VPN), сервер не качает, пока адрес не появится
-#                              это не полная защита для VPN: DNS, модули, ссылки на файлы .torrent и скачивание списка трекеров к адресу не привязаны
-#                              ошибка в адресе, пустая строка и «:50000» без адреса — то же, что all: качаем через все сети, мимо VPN; порт из [peers]
-#public_ipv4 = auto             # внешний адрес: auto и no — трекер видит его сам, или впишите, если он видит не тот
-#public_ipv6 = auto             # то же для IPv6
-#dns         = auto             # auto — системный DNS, а если не отвечает, запасные; system — только системный; или свой список
+#proxy       =                  # a proxy, for example socks5://user:password@127.0.0.1:1080. With a mistake in the address downloading goes without the proxy
+#                              it can be socks5, socks4, http and https (https is for trackers only)
+#proxy_mode  = tracker          # what goes through the proxy: tracker is only http and https trackers, peers is peers too, full is everything
+#                              tracker and peers: the server checks the name of the tracker, but the proxy looks it up once more by itself. If the proxy is on your network
+#                              and lets requests through to home addresses, a malicious torrent can send a request to a home device: block them in the proxy itself;
+#                              peers and full: peers only over TCP through the proxy, without uTP, DHT, UPnP and incoming ones, otherwise they would bypass it;
+#                              peers: udp:// trackers still go directly and see your address, as in TorrServer;
+#                              full: also without udp:// trackers and without the Rutor database; the proxy itself looks names up, so if it is on your
+#                              network, a malicious torrent can send a request to a home device (a name like 192.168.1.1.nip.io)
+#                              this is stricter than TorrServer: there DHT and udp:// trackers go directly even in full and show your address
+#listen      = all              # the address and port for peers, if the machine has several networks, for example 192.168.1.10:50000
+#                              if an address is set, calls to peers and requests to all trackers go from it, except those that go through the proxy
+#                              if there is no such address now (the VPN is down), the server does not download until the address appears
+#                              this is not full protection for a VPN: DNS, modules, links to .torrent files and the download of the tracker list are not bound to the address
+#                              a mistake in the address, an empty line and “:50000” without an address are the same as all: downloading goes through all networks, bypassing the VPN; the port is from [peers]
+#public_ipv4 = auto             # the external address: with auto and no the tracker sees it itself, or write it if the tracker sees the wrong one
+#public_ipv6 = auto             # the same for IPv6
+#dns         = auto             # auto is the system DNS, and if it does not answer, fallback ones; system is only the system one; or your own list
 
 
-# ───────────── Срочные блоки ─────────────
-# Плеер уже ждёт данные, а пир медлит: просим тот же блок ещё у самого быстрого.
+# ───────────── Urgent blocks ─────────────
+# The player is already waiting for data and a peer is slow: we ask the fastest one for the same block as well.
 [urgent]
-#delay  = 0.15 s                # сколько ждать, прежде чем просить у второго
-#window = 2 s                   # за какое время считать, кто сейчас самый быстрый
-#copies = 3                     # у скольких пиров одновременно можно просить один блок; потерявшийся по дороге просим у другого и при 1
+#delay  = 0.15 s                # how long to wait before asking a second one
+#window = 2 s                   # over what time to measure who is the fastest now
+#copies = 3                     # how many peers can be asked for one block at the same time; a block lost on the way is asked from another one even with 1
 
 
-# ───────────── Журнал ─────────────
+# ───────────── Log ─────────────
 [log]
-#file        =                  # файл журнала, полный путь; пусто — вывод на экран (в Docker он виден через docker logs)
-#requests    =                  # файл запросов, полный путь: время, код ответа, адрес устройства, что оно просило. Нужен только для поиска неполадок; пароли, ключи и ссылки в него не пишутся
-#max_size    = 100 MB           # сколько места занять журналу и столько же запросам. Заполнена половина — файл получает окончание .old, а прежний .old удаляется
-#stall_after = 5 s              # писать причину, если плеер ждёт данные дольше
-#debug       = no               # подробный журнал для поиска неполадок: раз в 10 секунд — пиры и скорость, открытые файлы, модули, ошибки ответов
+#file        =                  # the log file, full path; empty is output to the screen (in Docker you can see it with docker logs)
+#requests    =                  # the requests file, full path: the time, the answer code, the device address, what it asked for. Needed only for troubleshooting; passwords, keys and links are not written to it
+#max_size    = 100 MB           # how much space the log may take, and the same for requests. When half is full, the file gets the .old ending and the previous .old is deleted
+#stall_after = 5 s              # write the reason if the player waits for data longer than this
+#debug       = no               # a detailed log for troubleshooting: every 10 seconds, peers and speed, open files, modules, answer errors
 
 
-# ───────────── Тонкая настройка ─────────────
-# Значения подобраны. Меняйте, только если знаете зачем, и по одному.
+# ───────────── Fine tuning ─────────────
+# The values were chosen by measurements. Change them only if you know why, and one at a time.
 [expert]
-#connect_timeout   = 20 s       # сколько ждать ответа нового пира, по uTP — не дольше 15 с
-#handshake_timeout = 8 s        # сколько ждать, пока новый пир представится
-#half_open         = 100        # к скольким новым пирам подключаться одновременно
-#reserve           = 2000       # сколько адресов пиров помнить, вместе с подключёнными
-#repeat_after      = 1 s        # через сколько просить невыполненный блок у другого пира
-#start_queue       = 32         # сколько блоков по 16 КБ сразу просить у незнакомого пира
-#trials            = 5          # сколько мест отдавать на проверку новых пиров, когда все заняты
-#top_share         = 25%        # какую долю самых быстрых пиров не отключать никогда
-#top_min           = 10         # и не меньше стольких, но не больше половины подключённых
-#silent_after      = 15 s       # просим, а пир молчит столько — ищем ему замену
-#choked_after      = 30 s       # столько не разрешает качать — ищем замену
-#prove_time        = 30 s       # сколько не отключать нового за медленность, пока он себя показывает
-#replace_every     = 2 s        # не менять пиров чаще, даже если скорости не хватает
-#ban_after         = 2          # после скольких испорченных кусков больше не подключаться к пиру
-#slow_down         = 10 s       # как быстро снижать скорость по правилам [speed]
-#speed_up          = 2 s        # как быстро её поднимать
-#player_gap        = 10 s       # сколько ждать плеер, который закрыл соединение, прежде чем считать, что он ушёл
-#keep_ends         = 8 MB       # начало и конец файла этого размера не вытеснять с диска, до 64 MB, но каждый край — не больше восьмой части кэша: там оглавление фильма
+#connect_timeout   = 20 s       # how long to wait for an answer from a new peer, over uTP no longer than 15 s
+#handshake_timeout = 8 s        # how long to wait until a new peer introduces itself
+#half_open         = 100        # how many new peers to connect to at the same time
+#reserve           = 2000       # how many peer addresses to remember, connected ones included
+#repeat_after      = 1 s        # when to ask another peer for a block that has not arrived
+#start_queue       = 32         # how many 16 KB blocks to ask an unknown peer for at once
+#trials            = 5          # how many places to give to trying new peers when all are taken
+#top_share         = 25%        # what share of the fastest peers is never disconnected
+#top_min           = 10         # and no fewer than this many, but no more than half of the connected ones
+#silent_after      = 15 s       # we ask and the peer is silent for this long: look for a replacement
+#choked_after      = 30 s       # it does not allow downloading for this long: look for a replacement
+#prove_time        = 30 s       # how long not to disconnect a new one for being slow while it is showing what it can do
+#replace_every     = 2 s        # do not replace peers more often than this, even if speed is short
+#ban_after         = 2          # after how many damaged pieces to stop connecting to a peer
+#slow_down         = 10 s       # how fast to lower the speed under the [speed] rules
+#speed_up          = 2 s        # how fast to raise it
+#player_gap        = 10 s       # how long to wait for a player that closed the connection before deciding it has gone
+#keep_ends         = 8 MB       # do not push the start and end of a file of this size out of the disk, up to 64 MB, but each end no more than an eighth of the cache: the film's index is there

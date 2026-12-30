@@ -102,6 +102,8 @@ def choose():
     b.kill(); b.up(peers=False); t = time.time(); d = b.play(1); ok("играет с диска без пиров", d == C.DATA[:at[1]], len(d)); print(f"     40 МБ за {time.time() - t:.2f} с")
     ok("и с середины", b.play(3, "bytes=7000000-7999999") == C.DATA[at[2] + 7000000:at[2] + 8000000])
     os.remove(p); b.post(action="check", hash=H); b.wait("файл пропал — сказано, заново не качаем", lambda d: d.get("why") == "missing" and not os.path.exists(p + ".part"))
+    was = b.files(); codes = [b.post(action="remove_all", erase=True, **k)[0] for k in ({"hash": H}, {"hashes": None}, {"hashes": H})]
+    ok("ошибка в запросе «удалить все» — отказ, ничего не стёрто", codes == [400] * 3 and was and b.files() == was and len(b.get()["list"]) == 1, (codes, b.files()))
     films = b.films; r = b.post(action="remove", hash=H, erase=True); ok("убрать вместе с файлами", r[0] == 200 and b.get()["list"] == []); time.sleep(1); ok("папка пуста, сама цела", os.path.isdir(films) and not os.listdir(films), b.files())
     ok("служебное убрано", os.listdir(b.root + "/cfg/downloads") == ["list.json"], os.listdir(b.root + "/cfg/downloads")); b.s.stop()
 

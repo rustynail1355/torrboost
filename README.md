@@ -54,7 +54,7 @@ This repository holds two versions built from the same code. The download engine
 | What is missing | — | HTTPS, DLNA, search, subtitles and transcoding in the browser, watched marks and resume positions in Kodi add-ons, network discovery and the other modules |
 | Docker image | about 33 MB | about 8.5 MB |
 | Memory with no torrents | 4.7 MB | 3.5 MB |
-| What to download | the archive for your system or the image `ghcr.io/rustynail1355/torrboost` | the image `ghcr.io/rustynail1355/torrboost-mini` or the Android app, `torrserver-boost-mini-3.3.0-android.apk` |
+| What to download | the archive for your system or the image `ghcr.io/rustynail1355/torrboost` | the image `ghcr.io/rustynail1355/torrboost-mini` or the Android app, `torrserver-boost-mini-3.3.1-android.apk` |
 
 If unsure, take TorrBoost: modules that are off do not run. The load during playback is the same, as the [measurements](#measurements) show. Mini has not been run with Kodi yet.
 
@@ -80,7 +80,7 @@ mkdir -p ~/torrserver
 
 To have the server start with the computer, run `sudo sh install.sh --local` in the unpacked folder: it installs the program as a systemd service. Updating, going back to the previous version and removal are described in the [installation guide](rust/linux/README.md) (in Russian).
 
-**Android and TVs (experimental):** install `torrserver-boost-mini-3.3.0-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains TorrBoost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
+**Android and TVs (experimental):** install `torrserver-boost-mini-3.3.1-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains TorrBoost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
 
 **Windows:** unpack the archive and run `torrserver.exe --path C:\torrserver`. The program is not digitally signed, so Windows may warn you and an antivirus may take it for malware: Kaspersky did that to one of our earlier builds. You can check the file against `SHA256SUMS` on the release page. Started with a double click or with `--tray`, the program shows an icon near the clock instead of a black window: its menu opens the web page, stops the server, turns on starting at sign-in and exits. With a double click, the settings are kept next to the program; without a window, the log goes to `torrserver.log` beside them. While something is playing, the computer does not go to sleep by itself.
 
@@ -206,7 +206,7 @@ Releases are not signed yet. How the Windows file will be signed, who approves i
 |---|---|
 | [Manual](rust/docs/manual.md) | installation, players, every setting, troubleshooting, API; the same text is built into the server, no internet needed |
 | [For AI assistants](rust/docs/llms.txt) | where an assistant that sets the server up for you should start; on your server it is at `/llms.txt` |
-| [rust/torrserver.conf.example](rust/torrserver.conf.example) | every setting explained (in Russian) |
+| [rust/torrserver.conf.example](rust/torrserver.conf.example) | every setting explained |
 | [rust/docker/image/README.en.md](rust/docker/image/README.en.md) | Docker image |
 | [rust/README.md](rust/README.md) | building and code layout (in Russian) |
 | [rust/CHANGELOG.md](rust/CHANGELOG.md) | changes (in Russian) |

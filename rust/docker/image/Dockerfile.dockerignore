@@ -3,9 +3,11 @@
 !docker/image/LICENSE.md
 !docker/image/LICENSE.mini.md
 !out/torrserver-mini.conf
+!out/torrserver-mini.ru.conf
 !out/torrserver-mini-linux-*
 !docker/busybox/getconf.c
 !torrserver.conf.example
+!torrserver.conf.ru.example
 !out/licenses/*
 !out/torrserver-linux-amd64
 !out/torrserver-linux-arm64

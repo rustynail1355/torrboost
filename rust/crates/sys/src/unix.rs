@@ -3,7 +3,7 @@ use std::io;
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -289,15 +289,19 @@ pub fn seat(exe: &Path) -> Option<crate::Seat> {
     exe.starts_with("/opt/torrserver-boost").then_some(crate::Seat::Script)
 }
 
-pub fn replace_program(exe: &Path, new: &Path, prev: &Path) -> io::Result<()> {
-    std::fs::metadata(new)?;
+pub fn replace_program(exe: &Path, new: &Path, prev: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let at = |p: &Path| {
+        let p = p.to_path_buf();
+        move |e| (p, e)
+    };
+    std::fs::metadata(new).map_err(at(new))?;
     match std::fs::remove_file(prev) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(prev)(e)),
         _ => {}
     }
     // Вторых имён у файла на FAT и exFAT не бывает.
-    std::fs::hard_link(exe, prev).or_else(|_| std::fs::copy(exe, prev).map(drop))?;
-    std::fs::rename(new, exe)
+    std::fs::hard_link(exe, prev).or_else(|_| std::fs::copy(exe, prev).map(drop)).map_err(at(prev))?;
+    std::fs::rename(new, exe).map_err(at(exe))
 }
 
 pub fn hand_over(mut c: std::process::Command, _: bool) -> io::Error {

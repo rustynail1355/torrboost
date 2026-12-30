@@ -133,7 +133,24 @@ def downloads(br, root, shots):
     word("скачано"); ok("скачивание: файлы на диске", sorted(os.listdir(root + "/films/" + C.INFO["name"])) == sorted(f for f, _ in C.FILES), os.listdir(root + "/films")); pg.wait_for_selector("text=на диске")
     pg.click("[data-a^='dlcheck:']"); time.sleep(3); word("скачано"); shot(pg, shots, "pc-download-done"); ok("скачивание: чужое название — только текст", not pg.evaluate("window.pwned"))
     pg.goto(URL); pg.click("[data-a=dlpage]"); pg.wait_for_selector("#dlq [data-dl]"); ok("скачивание: одна строка в списке", pg.locator("#dlq [data-dl]").count() == 1); pg.set_viewport_size({"width": 390, "height": 800}); ok("скачивание: на телефоне не шире экрана", wide(pg) <= 0, wide(pg)); shot(pg, shots, "phone-download")
-    pg.click(f"[data-a='dlopen:{C.HASH}']"); pg.click("[data-a^='dldel:']"); pg.click(f"[data-a='dlrem:{C.HASH}:1']"); pg.wait_for_selector("[data-dl]", state="detached"); time.sleep(1); ok("скачивание: стёрто с диска", os.listdir(root + "/films") == [], os.listdir(root + "/films")); ok("скачивание: без ошибок на странице", not pg.errs, pg.errs); pg.context.close()
+    pg.click(f"[data-a='dlopen:{C.HASH}']"); pg.click("[data-a^='dldel:']"); pg.click(f"[data-a='dlrem:{C.HASH}:1']"); pg.wait_for_selector("[data-dl]", state="detached"); time.sleep(1); ok("скачивание: стёрто с диска", os.listdir(root + "/films") == [], os.listdir(root + "/films"))
+    # то же с самой раздачи: оставить файлы, потом скачать снова и удалить вместе с ними; чужой файл рядом цел
+    films, names = root + "/films/" + C.INFO["name"], sorted(f for f, _ in C.FILES); pg.set_viewport_size({"width": 1200, "height": 900})
+    for how in ("keep", "wipe"):
+        shutil.rmtree(films, ignore_errors=True); api("POST", "/torrents", link); time.sleep(1); pg.goto(f"{URL}/#{C.HASH}"); pg.reload(); pg.wait_for_selector("[data-a=dlall]"); pg.click("[data-a=dlall]"); word("скачано"); open(films + "/чужой.txt", "w").write("x")
+        if how == "wipe":  # приложение удаляет старым запросом: файлы и загрузка целы
+            api("POST", "/torrents", {"action": "rem", "hash": C.HASH}); time.sleep(2); left = sorted(os.listdir(films)); ok("rem из приложения: файлы и загрузка на месте", left == sorted(names + ["чужой.txt"]) and len(api.json("GET", "/downloads")["list"]) == 1, left)
+            api("POST", "/torrents", link); time.sleep(1); pg.goto(f"{URL}/#{C.HASH}"); pg.reload(); word("скачано")
+        pg.click("[data-a=del]"); pg.click(f"[data-a='delgo:{how}']"); pg.wait_for_selector("text=Раздач пока нет"); time.sleep(1); left = sorted(os.listdir(films))
+        ok(f"удаление раздачи, {how}: на диске то, что выбрали", left == sorted((names if how == "keep" else []) + ["чужой.txt"]) and api.json("GET", "/downloads")["list"] == [] and api.json("POST", "/torrents", {"action": "list"}) == [], left)
+    # «Удалить все раздачи» в настройках: файлы оставить, потом стереть; чужой файл рядом цел
+    for how in ("keep", "wipe"):
+        shutil.rmtree(films, ignore_errors=True); api("POST", "/torrents", link); time.sleep(1); pg.goto(f"{URL}/#{C.HASH}"); pg.reload(); pg.wait_for_selector("[data-a=dlall]"); pg.click("[data-a=dlall]"); word("скачано"); open(films + "/чужой.txt", "w").write("x")
+        pg.goto(URL + "/#settings"); pg.reload(); pg.wait_for_selector("[data-a='grp:danger']"); time.sleep(1)
+        if not pg.locator("[data-a=wipe]").count(): pg.click("[data-a='grp:danger']")
+        pg.click("[data-a=wipe]"); pg.wait_for_selector(f"[data-a='wipego:{how}']"); pg.locator("[data-a='wipego:wipe']").scroll_into_view_if_needed(); shot(pg, shots, "pc-wipe-ask"); pg.click(f"[data-a='wipego:{how}']"); pg.wait_for_selector("[data-a=wipe]:not([disabled])"); time.sleep(1); left = sorted(os.listdir(films))
+        ok(f"удалить все раздачи, {how}: на диске то, что выбрали", left == sorted((names if how == "keep" else []) + ["чужой.txt"]) and api.json("GET", "/downloads")["list"] == [] and api.json("POST", "/torrents", {"action": "list"}) == [], left)
+    shutil.rmtree(films); ok("скачивание: без ошибок на странице", not pg.errs, pg.errs); pg.context.close()
     open(root + "/cfg/torrserver.conf", "w", encoding="utf-8").write(was); api("POST", "/torrents", {"action": "rem", "hash": C.HASH}); time.sleep(6)
 
 

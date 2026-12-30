@@ -3,7 +3,7 @@ use std::io;
 use std::net::TcpStream;
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::{AsRawHandle, AsRawSocket};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HANDLE, TRUE};
@@ -311,17 +311,21 @@ pub fn seat(_: &Path) -> Option<crate::Seat> {
 }
 
 /// Работающую программу Windows удалить не даёт, а переименовать — даёт.
-pub fn replace_program(exe: &Path, new: &Path, prev: &Path) -> io::Result<()> {
-    std::fs::metadata(new)?;
+pub fn replace_program(exe: &Path, new: &Path, prev: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let at = |p: &Path| {
+        let p = p.to_path_buf();
+        move |e| (p, e)
+    };
+    std::fs::metadata(new).map_err(at(new))?;
     let old = |f: &Path| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("torrserver.old-"));
     let list = exe.parent().and_then(|d| std::fs::read_dir(d).ok());
     list.into_iter().flatten().flatten().filter(|f| old(&f.path())).for_each(|f| drop(std::fs::remove_file(f.path())));
     // Прежнюю может ещё держать процесс, который ждёт нынешнюю.
     if prev.exists() && std::fs::remove_file(prev).is_err() {
-        std::fs::rename(prev, exe.with_file_name(format!("torrserver.old-{}.exe", std::process::id())))?;
+        std::fs::rename(prev, exe.with_file_name(format!("torrserver.old-{}.exe", std::process::id()))).map_err(at(prev))?;
     }
-    std::fs::rename(exe, prev)?;
-    std::fs::rename(new, exe).inspect_err(|_| drop(std::fs::rename(prev, exe)))
+    std::fs::rename(exe, prev).map_err(at(exe))?;
+    std::fs::rename(new, exe).inspect_err(|_| drop(std::fs::rename(prev, exe))).map_err(at(exe))
 }
 
 pub fn hand_over(mut c: std::process::Command, stay: bool) -> io::Error {

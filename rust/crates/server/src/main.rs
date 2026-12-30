@@ -222,8 +222,9 @@ pub enum Exit {
     Ports,
 }
 
-/// Образец настроек этой программы: полный или для Mini, готовит `build.rs`.
-const SAMPLE: &str = include_str!(concat!(env!("OUT_DIR"), "/sample.conf"));
+/// Образцы настроек этой программы: полные или для Mini, готовит `build.rs`. Остальным языкам — английский, он первый.
+const SAMPLES: [(&str, &str); 2] =
+    [("en", include_str!(concat!(env!("OUT_DIR"), "/sample.conf"))), ("ru", include_str!(concat!(env!("OUT_DIR"), "/sample.ru.conf")))];
 /// Как часто смотреть, не поправили ли файл настроек.
 const CONF_EVERY: Duration = Duration::from_secs(5);
 /// Меньше этого предела открытых файлов хватает на сотню-другую раздач: предупреждаем.
@@ -233,8 +234,23 @@ const PORT_TELL: Duration = Duration::from_secs(600);
 const PORT_WAIT: Duration = Duration::from_secs(5);
 const STOP_MAX: Duration = Duration::from_secs(20);
 
+/// Образец на том языке, на котором у человека уже был файл настроек, а если это не узнать — на языке `lang`.
+fn sample(dir: &Path, lang: &str) -> &'static str {
+    // Первые слова: дальше стоит имя программы, а оно менялось.
+    const PAGE: [&str; 2] = ["# Настройки TorrBoost. Все", "# Настройки TorrServer Boost."]; // файл, созданный страницей: 3.3.0 и раньше
+    let head = |t: &str| t.split(' ').take(4).collect::<Vec<_>>().join(" ");
+    for end in ["", ".last", ".bak"] {
+        let was = std::fs::read(dir.join(format!("{}{end}", ts_conf::NAME))).unwrap_or_default();
+        let was = head(&String::from_utf8_lossy(&was[..was.len().min(200)]));
+        if let Some((_, s)) = SAMPLES.iter().find(|(l, s)| head(s) == was || *l == "ru" && PAGE.contains(&&was[..])) {
+            return s;
+        }
+    }
+    SAMPLES.iter().find(|(l, _)| *l == lang).unwrap_or(&SAMPLES[0]).1
+}
+
 fn run() -> Result<(), String> {
-    let mut a = args()?;
+    let mut a = args().map_err(|e| help::say(&e))?;
     // Двойной щелчок ключей не передаёт. Значок Windows сперва прячет, поэтому показываем и страницу.
     if a.tray.is_none() && std::env::args_os().len() == 1 && ts_sys::tray::clicked() {
         (a.tray, a.ui) = (Some(true), true);
@@ -245,11 +261,12 @@ fn run() -> Result<(), String> {
     }
     let dir = Path::new(&a.path);
     if a.reset {
-        ts_conf::reset_files(dir, SAMPLE).map_err(|e| format!("настройки не сброшены: {e}"))?;
-        println!(
+        ts_conf::reset_files(dir, sample(dir, help::language())).map_err(|e| help::say(&format!("настройки не сброшены: {e}")))?;
+        let done = format!(
             "Настройки в {} сброшены до обычных, пароли тоже. Прежние файлы лежат рядом с окончанием .bak. Работающий сервер перезапустите; логины в accs.db не тронуты.",
             dir.display()
         );
+        println!("{}", help::say(&done));
         return Ok(());
     }
     if !a.trial {
@@ -450,7 +467,7 @@ fn launch(set: &ts_contract::Settings, dir: &Path) -> ts_contract::Result<Arc<dy
 /// Одна жизнь сервера: от чтения настроек до остановки.
 fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: Option<&tray::Icon>) -> Result<Exit, String> {
     let dir = Path::new(&a.path);
-    let (conf, notes) = ts_conf::Config::open(dir, &a.flags)?;
+    let (conf, notes) = ts_conf::Config::open(dir, &a.flags).map_err(|e| help::say(&e))?;
     if a.trial
         && let Some(why) = swap::refusal(&conf)
     {
@@ -475,7 +492,7 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
     let ips = home::listen(&v);
     let asked = [("https.redirect", "--force-https"), ("https.only", "--https-only"), ("https.http_media", "--http-media")];
     if let Some((_, key)) = asked.iter().find(|(name, _)| !v.module("https") && a.flags.iter().any(|(n, v)| n == name && v == "yes")) {
-        return Err(format!("{key}: нужен ещё ключ --ssl, без него HTTPS выключен"));
+        return Err(help::say(&format!("{key}: нужен ещё ключ --ssl, без него HTTPS выключен")));
     }
     // С `only` обычный порт не открываем ни на миг: в очередь на нём уже мог бы встать чей-то пароль.
     let closed = v.module("https")
@@ -494,7 +511,7 @@ fn serve(a: &Args, tx: &Sender<Exit>, exit: &Receiver<Exit>, first: bool, icon: 
     };
     // После портов: вторая копия, которой порт не достался, не должна менять файл работающей, та
     // приняла бы образец за правку и осталась без прокси.
-    if let Some(n) = conf.refill(SAMPLE) {
+    if let Some(n) = conf.refill(sample(dir, help::language())) {
         log!("{n}");
     }
     let set = settings::engine(&v, port);
@@ -654,5 +671,57 @@ mod tests {
             assert_eq!(c.now().num("server.max_file") as u64, n);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    /// Кто начинал с русского образца, получит русский и дальше, хотя бы система и говорила по-английски.
+    #[test]
+    fn sample_keeps_the_language() {
+        let dir = std::env::temp_dir().join(format!("ts-sample-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [(_, en), (_, ru)] = SAMPLES;
+        assert!(en != ru && [("en", en), ("de", en), ("ru", ru)].iter().all(|(l, s)| sample(&dir, l) == *s));
+        let put = |end: &str, text: &str| std::fs::write(dir.join(format!("{}{end}", ts_conf::NAME)), text).unwrap();
+        put("", "[server]\nport = 1\n");
+        assert_eq!((sample(&dir, "en"), sample(&dir, "ru")), (en, ru), "свой файл о языке не говорит");
+        put("", "# torrserver.conf — настройки TorrServer Boost. Лежит в папке настроек\n[server]\nport = 1\n");
+        assert_eq!(sample(&dir, "en"), ru);
+        put("", "# Настройки TorrBoost. Все строки с пояснениями — в torrserver.conf.example.\n");
+        assert_eq!(sample(&dir, "en"), ru, "создан страницей");
+        put("", "# Настройки TorrServer Boost. Все строки с пояснениями — в torrserver.conf.example.\n");
+        assert_eq!(sample(&dir, "en"), ru, "создан страницей в 3.2.0");
+        put("", en);
+        assert_eq!(sample(&dir, "ru"), en);
+        put("", "");
+        put(".bak", ru);
+        assert_eq!(sample(&dir, "en"), ru, "пустой, но прежний был русским");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn answers_to_options_are_translated() {
+        for (ru, en) in [
+            ("незнакомый ключ --prot", "unknown option --prot"),
+            ("--port: нужно значение", "--port: a value is needed"),
+            ("--maxsize: нужно число байт", "--maxsize: a number of bytes is needed"),
+            ("--ssl: нужно yes или no", "--ssl: use yes or no"),
+            ("ключ запуска для server.port: нужно число от 1 до 65535", "launch option for server.port: use a number from 1 to 65535"),
+            (
+                "--https-only: нужен ещё ключ --ssl, без него HTTPS выключен",
+                "--https-only: the --ssl option is needed too, without it HTTPS is off",
+            ),
+            (
+                "настройки не сброшены: здесь нет файлов настроек, укажите папку ключом --path",
+                "the settings were not reset: there are no settings files here, name the folder with the --path option",
+            ),
+        ] {
+            assert_eq!(ts_lang::error("en", ru), en);
+        }
+        let done = "Настройки в /дом сброшены до обычных, пароли тоже. Прежние файлы лежат рядом с окончанием .bak. Работающий сервер перезапустите; логины в accs.db не тронуты.";
+        assert!(ts_lang::error("en", done).starts_with("The settings in /дом are back to defaults, passwords too."));
     }
 }

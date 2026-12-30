@@ -411,8 +411,8 @@ pub fn run(dir: &Path, flags: &[(&str, String)], exit: &Receiver<Exit>, tray: bo
         }
     }
     let prev = beside(&new.exe, "prev");
-    if let Err(e) = ts_sys::replace_program(&new.exe, &new.file, &prev) {
-        return back(format!("новая версия работает, но файл {} не заменить: {e}", new.exe.display()));
+    if let Err((file, e)) = ts_sys::replace_program(&new.exe, &new.file, &prev) {
+        return back(format!("новая версия работает, но файл {} не заменить: {e}", file.display()));
     }
     log!("Версия {} работает, прежняя программа — {}", new.version, prev.display());
     // Новой версии эти настройки уже подошли.
@@ -430,7 +430,7 @@ pub fn run(dir: &Path, flags: &[(&str, String)], exit: &Receiver<Exit>, tray: bo
     let e = ts_sys::hand_over(c, !tray);
     // Новая только что работала, поэтому сюда почти не попасть. Возвращаем прежний файл.
     let undo = ts_sys::replace_program(&new.exe, &prev, &new.file);
-    let more = undo.err().map_or(String::new(), |e| format!("; прежний файл не вернулся: {e}"));
+    let more = undo.err().map_or(String::new(), |(_, e)| format!("; прежний файл не вернулся: {e}"));
     let _ = ts_sys::save(&dir.join(MARK), b""); // вернуть и настройки
     back(format!("новая версия не запустилась: {e}{more}"))
 }

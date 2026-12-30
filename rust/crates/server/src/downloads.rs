@@ -44,6 +44,8 @@ const EDGES: &str = ".torrserver";
 const EXISTS: &str = "такой файл уже есть: ";
 /// Так же, поле `lost`: стереть нельзя, можно только забыть.
 const LOST: &str = "файлов нет на месте";
+/// Так же, поле `stays`: из списка раздача уже убрана.
+const STAYS: &str = "убрано из списка";
 
 /// Имя файла без «.part», байты; глубина папок.
 const NAME_MAX: usize = 250;
@@ -262,6 +264,10 @@ impl Record {
         }
         if erase && f.ours && len(&path) == Some(f.len) {
             rm(&path);
+        }
+        // Просили стереть, а чей он, не узнать: молчать нельзя.
+        if erase && !ours && f.begun && !f.ours && begun.exists() {
+            stays = Some(begun);
         }
         // Пустые папки раздачи; саму папку скачивания не трогаем.
         for up in path.ancestors().skip(1).take_while(|p| *p != self.folder) {
@@ -506,6 +512,16 @@ fn unix() -> u64 {
 }
 
 type Fail = (u16, String);
+
+/// Чем кончилось «Удалить все раздачи».
+#[derive(Default)]
+struct Cleared {
+    closed: Vec<Hash>,
+    /// Не удалённые: хеш, название и причина; `lost` — нет диска, их можно только забыть.
+    kept: Vec<Value>,
+    /// Файлы, которые не стёрлись.
+    stays: Vec<String>,
+}
 
 impl Downloads {
     pub fn new(lib: Arc<Library>, conf: Arc<Config>, dir: &Path) -> Arc<Downloads> {
@@ -1115,9 +1131,13 @@ impl Downloads {
     }
 
     /// Убирает из списка. Недокачанное стирается всегда: без записи о нём оно бесполезно; готовые файлы — только по `erase`.
-    /// Диск не подключён, а стирать есть что — отказ; с `forget` забываем о раздаче, а файлов не трогаем. Возвращает файл,
-    /// который стереть не вышло.
-    fn remove(&self, h: Hash, erase: bool, forget: bool) -> Result<Option<PathBuf>, Fail> {
+    /// Диск не подключён, а стирать есть что — отказ; с `forget` забываем о раздаче, а файлов не трогаем. Возвращает файлы,
+    /// которые стереть не вышло.
+    fn remove(&self, h: Hash, erase: bool, forget: bool) -> Result<Vec<PathBuf>, Fail> {
+        // Список не прочитан: «такого скачивания нет» было бы неправдой.
+        if self.unread {
+            self.save(&[]).map_err(|e| (500, format!("не записано: {e}")))?;
+        }
         let mut l = lock(&self.list);
         let i = l.iter().position(|r| r.id() == Some(h)).ok_or((404, "такого скачивания нет".to_string()))?;
         self.look(&mut l[i], self.lib.engine().ok().map(|e| &**e));
@@ -1138,14 +1158,14 @@ impl Downloads {
         }
         self.learn(&l);
         let _ = self.lib.close(h, false);
-        let mut stays = None;
+        let mut stays = vec![];
         if !forget {
             for (i, f) in r.files.iter().enumerate() {
                 let f = File { ours: f.ours || r.live.have.get(i).is_some_and(|h| h.1), ..f.clone() };
-                stays = stays.or(r.wipe(&f, erase, !r.live.have.is_empty()));
+                stays.extend(r.wipe(&f, erase, !r.live.have.is_empty()));
             }
             for g in &r.gone {
-                stays = stays.or(r.wipe(&g.file, erase || g.erase, false));
+                stays.extend(r.wipe(&g.file, erase || g.erase, false));
             }
             for f in std::fs::read_dir(r.edges()).into_iter().flatten().flatten() {
                 let _ = std::fs::remove_file(f.path());
@@ -1157,6 +1177,46 @@ impl Downloads {
             let _ = std::fs::remove_file(self.dir.join(format!("{}.{ext}", r.name())));
         }
         Ok(stays)
+    }
+
+    /// Удаляет раздачи из списка вместе с их скачиваниями, `only` — только эти. Сперва скачивание: не вышло (диск отключён) —
+    /// раздача остаётся, но остальным не мешает. Скачивания, которых в списке раздач нет, не трогает. `known` — скачивания, о
+    /// которых человек знал, когда отвечал: появившиеся позже остаются.
+    fn remove_all(&self, only: Option<&[Hash]>, known: Option<&[Hash]>, erase: bool, forget: bool) -> Cleared {
+        let mut out = Cleared::default();
+        for (t, card) in self.lib.all() {
+            let h = t.hash;
+            if only.is_some_and(|l| !l.contains(&h)) {
+                continue;
+            }
+            let new = known.is_some_and(|k| !k.contains(&h)) && lock(&self.list).iter().any(|r| r.id() == Some(h));
+            let gone = if new {
+                Err((409, "скачивание появилось после вопроса".into()))
+            } else {
+                self.remove(h, erase, forget)
+            };
+            let gone = match gone {
+                Err((404, _)) => Ok(vec![]), // её и не скачивали
+                r => r,
+            };
+            let gone = gone.and_then(|stays| {
+                out.stays.extend(stays.iter().map(|p| p.display().to_string()));
+                self.lib.close(h, true).map_err(|e| (500, e.to_string()))
+            });
+            match gone {
+                Ok(()) => out.closed.push(h),
+                Err((_, why)) => {
+                    let title = if card.title.is_empty() { t.name } else { card.title };
+                    out.kept.push(js!({ "hash": h.to_string(), "title": title, "lost": why.starts_with(LOST), "error": why }));
+                }
+            }
+        }
+        if only.is_none()
+            && let Err(e) = self.lib.clear_recent()
+        {
+            crate::log!("описания раздач не из списка не стёрлись: {e}");
+        }
+        out
     }
 
     fn show(&self) -> Value {
@@ -1214,7 +1274,7 @@ fn row(l: &[Record], i: usize) -> Value {
     let why = live.why.as_ref().map(|w| (w.0, &w.1[..])).or(stalled.then_some(("stalled", "нет данных: раздающих не нашлось")));
     js!({
         "hash": r.hash, "title": r.title, "state": r.state, "now": now, "pos": pos, "size": r.size(), "have": r.have(), "up": r.up,
-        "info": !r.files.is_empty(), "known": r.files.is_empty() || !live.have.is_empty(), "down_speed": live.stats.down_speed as u64, "up_speed": live.stats.up_speed as u64, "eta": eta,
+        "info": !r.files.is_empty(), "made": r.made(), "known": r.files.is_empty() || !live.have.is_empty(), "down_speed": live.stats.down_speed as u64, "up_speed": live.stats.up_speed as u64, "eta": eta,
         "peers": live.stats.peers_active, "seeders": live.stats.seeders, "added": r.added / 1000, "finished": Some(r.done).filter(|t| *t > 0),
         "loading": live.mode == Some(Load::Download), "why": why.map(|w| w.0), "error": why.map(|w| w.1),
         "retry": again.map(|t| t.saturating_duration_since(Instant::now()).as_secs()),
@@ -1225,7 +1285,9 @@ fn row(l: &[Record], i: usize) -> Value {
 /// `GET /downloads` — список, с `?hash=…` — одно скачивание подробно. `POST` — `{"action": …, "hash": …}`: `add` (вместо хеша
 /// может быть `link`; `files` — номера файлов, без них все), `files` (новый набор `files`), `move` (`to`: `top`, `up`, `down`),
 /// `pause`, `resume`, `check`, `remove`, `cancel`. У `files` бывает `was` — прежний набор, каким его видит страница. У `remove` и `files`
-/// `erase` стирает и готовое; у `remove` `forget` убирает только из списка, файлов не трогая.
+/// `erase` стирает и готовое; у `remove` `forget` убирает только из списка, файлов не трогая. `remove_all` с теми же `erase` и
+/// `forget` удаляет все раздачи вместе со скачиваниями, с `hashes` — только эти, с `known` —
+/// кроме скачиваний, которых в `known` нет; что вышло — в поле `removed`.
 pub fn handle(app: &App, r: &mut Request) -> Result<Response, Response> {
     let show = || json(&app.downloads.show()).with("Cache-Control", "no-store");
     // И список: в нём полные пути.
@@ -1244,6 +1306,7 @@ pub fn handle(app: &App, r: &mut Request) -> Result<Response, Response> {
     let d = &app.downloads;
     let failed = |(code, m): Fail| match m.strip_prefix(EXISTS) {
         Some(file) => Response::json(code, js!({ "error": m, "exists": file }).to_string()),
+        None if m.starts_with(STAYS) => Response::json(code, js!({ "error": m, "stays": m.split_once(": ").map(|m| m.1) }).to_string()),
         None if m.starts_with(LOST) => Response::json(code, js!({ "error": m, "lost": true }).to_string()),
         None => error(code, &m),
     };
@@ -1280,6 +1343,26 @@ pub fn handle(app: &App, r: &mut Request) -> Result<Response, Response> {
         d.add(hash, &name, &ids).map_err(failed)?;
         return Ok(show());
     }
+    if action == "remove_all" {
+        let list = |key: &str| match q.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => {
+                let l = serde_json::from_value::<Vec<String>>(v.clone()).ok();
+                let l = l.and_then(|l| l.iter().map(|h| links::hash(h)).collect::<Option<Vec<_>>>());
+                l.map(Some).ok_or_else(|| error(400, &format!("{key} must be a list of hashes")))
+            }
+        };
+        // Ошибка в запросе не должна превращаться в «стереть всё».
+        if q.0.contains_key("hash") || q.0.get("hashes").is_some_and(Value::is_null) {
+            return Err(error(400, "remove_all deletes every torrent; to delete some, list them in hashes"));
+        }
+        let (only, known) = (list("hashes")?, list("known")?);
+        let done = d.remove_all(only.as_deref(), known.as_deref(), q.flag("erase")?, q.flag("forget")?);
+        done.closed.iter().for_each(|h| app.mods.emit(Event::TorrentClosed(*h)));
+        let mut all = d.show();
+        all["removed"] = js!({ "count": done.closed.len(), "kept": done.kept, "stays": done.stays });
+        return Ok(json(&all).with("Cache-Control", "no-store"));
+    }
     let hash = links::hash(&q.text("hash")?).ok_or_else(|| error(400, "wrong hash"))?;
     match action.as_str() {
         "pause" => d.change(hash, |r| {
@@ -1300,10 +1383,16 @@ pub fn handle(app: &App, r: &mut Request) -> Result<Response, Response> {
                 app.mods.emit(Event::TorrentClosed(hash))
             }
         }),
-        "remove" => d
-            .remove(hash, q.flag("erase")?, q.flag("forget")?)
-            .inspect(|_| app.mods.emit(Event::TorrentClosed(hash)))
-            .and_then(|stays| stays.map_or(Ok(()), |p| Err((500, format!("убрано из списка, но файл не стёрт: {}", p.display()))))),
+        "remove" => {
+            d.remove(hash, q.flag("erase")?, q.flag("forget")?).inspect(|_| app.mods.emit(Event::TorrentClosed(hash))).and_then(|stays| {
+                let l: Vec<_> = stays.iter().map(|p| p.display().to_string()).collect();
+                if l.is_empty() {
+                    Ok(())
+                } else {
+                    Err((500, format!("убрано из списка, но файл не стёрт: {}", l.join("; "))))
+                }
+            })
+        }
         a => return Err(error(400, &format!("unknown action: {a:?}"))),
     }
     .map_err(failed)?;
@@ -1503,7 +1592,8 @@ mod tests {
             })
         }
         fn list(&self) -> Vec<ts_contract::Torrent> {
-            vec![]
+            let all: Vec<_> = lock(&self.0).open.keys().copied().collect();
+            all.into_iter().filter_map(|h| self.get(h)).collect()
         }
         fn wait_info(&self, h: Hash, _: Duration) -> Option<ts_contract::Torrent> {
             self.get(h)
@@ -1867,6 +1957,121 @@ mod tests {
         }
     }
 
+    /// Стираются только файлы раздачи: чужой рядом с ними остаётся, и папка вместе с ним.
+    #[test]
+    fn strangers_in_the_folder_stay() {
+        let mut s = Stand::loading("strangers");
+        let (a, b) = (s.file(0), s.file(1));
+        let (near, top) = (a.with_file_name("notes.txt"), s.root.join("films/mine.mkv"));
+        [&a, &b, &near, &top].into_iter().for_each(|p| fill(p));
+        s.kept(|k| k.files = vec![(LEN, true); 2]);
+        s.ticks(2);
+        assert_eq!(s.d.remove(s.h, true, false).unwrap(), [] as [PathBuf; 0]);
+        assert!(!a.exists() && !b.exists() && near.exists() && top.exists());
+    }
+
+    /// «Удалить все раздачи»: стираются файлы раздач из списка и ничьи больше.
+    #[test]
+    fn everything_in_the_list_goes() {
+        for erase in [false, true] {
+            let mut s = Stand::loading(&format!("all{erase}"));
+            assert_eq!(second(&mut s), "loading");
+            let (a, b, mine) = (s.file(0), s.file(1), s.root.join("films/mine.mkv"));
+            [&a, &b, &mine].into_iter().for_each(|p| fill(p));
+            s.kept(|k| k.files = vec![(LEN, true), (5, false)]);
+            s.ticks(1);
+            // Скачивание, раздачу которого из списка уже удалили.
+            let mut old = s.first(|r| r.clone());
+            (old.hash, old.state) = ("b".repeat(40), State::Done);
+            old.files.truncate(1);
+            old.files[0].path = "mine.mkv".into();
+            lock(&s.d.list).push(old);
+            let out = s.d.remove_all(None, Some(&[s.h, other().hash]), erase, false);
+            assert_eq!((out.closed.len(), out.kept.len(), out.stays.len()), (2, 0, 0));
+            assert_eq!((a.exists(), b.exists(), mine.exists()), (!erase, false, true));
+            assert!(s.d.lib.all().is_empty() && lock(&s.d.list).iter().map(|r| &r.hash[..]).eq(["b".repeat(40)]));
+        }
+    }
+
+    /// Скачивание, начатое после вопроса, остаётся: о его файлах не спрашивали.
+    #[test]
+    fn a_later_download_is_not_erased() {
+        let mut s = Stand::loading("all-later");
+        assert_eq!(second(&mut s), "loading");
+        let b = s.root.join("films").join("other");
+        fill(&b);
+        let out = s.d.remove_all(None, Some(&[s.h]), true, false);
+        assert_eq!((out.closed, out.kept.len()), (vec![s.h], 1));
+        assert!(b.exists() && lock(&s.d.list).len() == 1 && out.kept[0]["lost"] == false);
+    }
+
+    /// Просили стереть, а чей файл, не узнать: он остаётся и назван. Их может быть несколько.
+    #[test]
+    fn unknown_files_are_named() {
+        let mut s = Stand::loading("unknown");
+        let (a, b) = (s.file(0), s.file(1));
+        [&a, &b].into_iter().for_each(|p| fill(p));
+        s.restart([true, true]);
+        s.first(|r| r.state = State::Paused);
+        let _ = std::fs::remove_file(s.root.join("downloads").join(format!("{}.info", s.first(|r| r.name()))));
+        let _ = std::fs::remove_file(s.root.join("downloads").join(format!("{}.map", s.first(|r| r.name()))));
+        s.first(|r| (r.live.have.clear(), r.files.iter_mut().for_each(|f| f.ours = false)));
+        let left = s.d.remove(s.h, true, false).unwrap();
+        assert!(a.exists() && b.exists());
+        assert_eq!(left, [a, b]);
+    }
+
+    /// Список скачиваний не прочитался: удалять нечего и отвечать «удалено» нельзя.
+    #[test]
+    fn an_unread_list_deletes_nothing() {
+        let mut s = Stand::loading("all-unread");
+        s.d = Arc::new(Downloads {
+            lib: s.d.lib.clone(),
+            conf: s.d.conf.clone(),
+            dir: s.d.dir.clone(),
+            list: Mutex::default(),
+            known: s.d.known.clone(),
+            unread: true,
+        });
+        let out = s.d.remove_all(None, None, true, false);
+        assert_eq!((out.closed.len(), out.kept.len()), (0, 1));
+    }
+
+    /// Диск одной отключён: она остаётся, остальные удаляются. Потом её можно убрать только из списка.
+    #[test]
+    fn a_missing_disk_does_not_stop_the_others() {
+        let mut s = Stand::loading("all-lost");
+        s.kept(|k| k.files = vec![(LEN, true); 2]);
+        s.ticks(2);
+        unplug(&s, true);
+        s.e.add(other()).unwrap();
+        for erase in [true, false] {
+            let out = s.d.remove_all(None, None, true, false);
+            assert_eq!((out.closed, out.kept.len()), (if erase { vec![other().hash] } else { vec![] }, 1));
+            assert!(out.kept[0]["lost"] == true && out.kept[0]["hash"] == s.h.to_string());
+            assert!(s.d.lib.all().len() == 1 && lock(&s.d.list).len() == 1);
+        }
+        s.e.add(other()).unwrap();
+        let out = s.d.remove_all(Some(&[s.h]), None, false, true);
+        assert_eq!((out.closed, out.kept.len()), (vec![s.h], 0));
+        assert!(lock(&s.d.list).is_empty() && s.d.lib.all().iter().map(|(t, _)| t.hash).eq([other().hash]));
+        plug(&s);
+        assert!(s.root.join("films").read_dir().unwrap().next().is_some(), "файлы целы");
+    }
+
+    /// Приложения удаляют раздачу старым запросом и спросить не могут: ни файлов, ни скачивания он не касается.
+    #[test]
+    fn deleting_a_torrent_keeps_its_files() {
+        let mut s = Stand::loading("old-rem");
+        let (a, b) = (s.file(0), s.file(1));
+        [&a, &b].into_iter().for_each(|p| fill(p));
+        s.kept(|k| k.files = vec![(LEN, true), (5, false)]);
+        s.ticks(1);
+        s.d.lib.close(s.h, true).unwrap();
+        s.ticks(2);
+        assert!(a.exists() && b.exists() && lock(&s.d.list).len() == 1);
+    }
+
     /// Описание пришло позже: сначала пишем список, потом заводим файлы.
     #[test]
     fn a_late_description_is_saved_first() {
@@ -1947,7 +2152,7 @@ mod tests {
         let a = s.file(0);
         std::fs::remove_file(&a).unwrap();
         std::fs::create_dir_all(a.join("x")).unwrap(); // папку как файл не стереть нигде
-        assert_eq!(s.d.remove(s.h, false, false).unwrap(), Some(a));
+        assert_eq!(s.d.remove(s.h, false, false).unwrap(), [a]);
         assert!(lock(&s.d.list).is_empty());
     }
 

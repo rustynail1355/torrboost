@@ -29,3 +29,4 @@ services:
       - ./cache:/cache
     # environment:
     #   TS_ALLOW: "192.168.1.0/24"
+    #   LANG: ru                     # пояснения в новом torrserver.conf по-русски / comments in a new torrserver.conf in Russian

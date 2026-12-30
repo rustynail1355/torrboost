@@ -6,11 +6,11 @@
 
     docker pull ghcr.io/rustynail1355/torrboost
 
-The small image is `ghcr.io/rustynail1355/torrboost-mini`. Docker picks the CPU, `amd64` or `arm64`, itself. Tags: `latest` is the last release, `3.3` the last of 3.3.x, `3.3.0` exactly that one. The images are the same files that are attached to the [releases](https://github.com/rustynail1355/torrboost/releases); they are in the registry from 3.3.0 on.
+The small image is `ghcr.io/rustynail1355/torrboost-mini`. Docker picks the CPU, `amd64` or `arm64`, itself. Tags: `latest` is the last release, `3.3` the last of 3.3.x, `3.3.1` exactly that one. The images are the same files that are attached to the [releases](https://github.com/rustynail1355/torrboost/releases); they are in the registry from 3.3.1 on.
 
-The source code of every program in the image is next to it, in the tag `3.3.0-source`:
+The source code of every program in the image is next to it, in the tag `3.3.1-source`:
 
-    docker create --name src ghcr.io/rustynail1355/torrboost:3.3.0-source && docker cp src:/ sources && docker rm src
+    docker create --name src ghcr.io/rustynail1355/torrboost:3.3.1-source && docker cp src:/ sources && docker rm src
 
 No access to the registry? Download `torrserver-boost-…-docker-amd64.tar.gz` (`arm64` on ARM) from the release page, run `docker load < file` and use the name it prints in the examples below.
 
@@ -20,9 +20,9 @@ You need Linux, Docker and git. In the `rust` folder:
 
     ./build.sh docker
 
-You get `torrserver-boost:3.3.0` (for this machine's CPU), `…-amd64` and `…-arm64`; anything not built from the `v3.3.0` tag gets `-dev` after the number. The images stay in your local Docker; nothing is pushed anywhere.
+You get `torrserver-boost:3.3.1` (for this machine's CPU), `…-amd64` and `…-arm64`; anything not built from the `v3.3.1` tag gets `-dev` after the number. The images stay in your local Docker; nothing is pushed anywhere.
 
-To move an image: `docker save torrserver-boost:3.3.0-arm64 | gzip > boost.tgz`, then `docker load < boost.tgz` on the other machine.
+To move an image: `docker save torrserver-boost:3.3.1-arm64 | gzip > boost.tgz`, then `docker load < boost.tgz` on the other machine.
 
 A smaller image, TorrBoost Mini: `./build.sh mini` builds `torrserver-boost-mini`. It has the server, the web page and the password; no other modules, `ffmpeg` or `ffprobe`. Folders and startup are the same. The variables of the missing modules (`TS_WEBDAV_ENABLE`, `TS_TORR_DIR`, `TS_FUSE_PATH`, `TS_TELEGRAM_TOKEN`) have no effect; the log says so. It will not start with `TS_SSL_ENABLE=1` or with an address whitelist in `settings.json`: it has neither HTTPS nor that list.
 
@@ -50,7 +50,7 @@ Log: `docker logs torrserver`. Docker keeps at most 30 MB: the limit comes from 
 | `/opt/ts/config` | settings (`torrserver.conf`, `settings.json`), the torrent list (`torrents`), watched marks (`viewed.json`). Mount it, otherwise all of this is lost with the container |
 | `/cache` | room for the disk cache; empty while the cache is in memory |
 
-On first start the settings folder gets a `torrserver.conf` with every line explained and switched off. Three lines turn the disk cache on:
+On first start the settings folder gets a `torrserver.conf` with every line explained and switched off. The comments are in English, or in Russian with `-e LANG=ru`; a file that is already there is left alone. Three lines turn the disk cache on:
 
     [cache]
     place = disk

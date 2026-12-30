@@ -29,7 +29,7 @@ def html():
 
 class World:
     """Состояние подставного сервера. new — есть ли новые поля и действия."""
-    def __init__(self, new): self.lost = False; self.new, self.said, self.yields, self.path, self.opened, self.info, self.slow, self.refuse, self.late = new, [], False, "/films", False, False, 0, False, 0; self.list = [
+    def __init__(self, new): self.lost = self.stays = False; self.off, self.removed = set(), None; self.cards = [HASH[1]]; self.new, self.said, self.yields, self.path, self.opened, self.info, self.slow, self.refuse, self.late = new, [], False, "/films", False, False, 0, False, 0; self.list = [
         self.one(0, "Отпуск на озере", "queue", "loading", 4, have=.6, down=5.2e6, up=4e5, peers=18, seeders=12, eta=660),
         self.one(1, EVIL, "queue", "loading", 8, have=.35, skip=4, down=3.2e6, peers=9, seeders=4, eta=1700),
         self.one(2, "Уроки гитары", "queue", "stalled", 2, have=.1, retry=1500, peers=2, why="stalled"),
@@ -42,7 +42,7 @@ class World:
 
     def one(self, i, title, state, now, n, have=0, skip=0, down=0, up=0, peers=0, seeders=0, eta=None, retry=None, why=None, error=None, given=0, finished=None):
         files = [{"id": k + 1, "path": f"/films/{i}/Серия {k + 1}.mkv", "size": 2 * G, "have": int(2 * G * max(0, min(1, have * (n - skip) - k + skip))), "done": have * (n - skip) >= k + 1 - skip} for k in range(n)]
-        return {"hash": HASH[i], "title": title, "state": state, "now": now, "info": True, "known": True, "down_speed": down, "up_speed": up, "eta": eta, "peers": peers, "seeders": seeders, "up": given, "added": 1798400000, "finished": finished,
+        return {"hash": HASH[i], "title": title, "state": state, "now": now, "info": True, "made": have > 0 or why == "missing", "known": True, "down_speed": down, "up_speed": up, "eta": eta, "peers": peers, "seeders": seeders, "up": given, "added": 1798400000, "finished": finished,
                 "loading": now == "loading", "why": why, "error": error, "retry": retry, "checking": None, "files": files[skip:], "others": [{"id": f["id"], "path": f"{i}/Серия {f['id']}.mkv", "size": f["size"]} for f in files[:skip]]}
 
     def show(self, h=None):
@@ -62,12 +62,16 @@ class World:
     def act(self, q):
         self.said.append(q); a, r = q["action"], next((r for r in self.list if r["hash"] == q.get("hash")), None)
         if a == "cancel": self.opened = False; return 200 if self.new else 400
+        if a == "remove_all":
+            mine = [h for h in self.cards if h in q.get("hashes", self.cards)]; kept = [h for h in mine if h in self.off and not q["forget"]]; gone = [h for h in mine if h not in kept]
+            self.removed = {"count": len(gone), "stays": ["/films/x.mkv"] if self.stays else [], "kept": [{"hash": h, "title": next(r["title"] for r in self.list if r["hash"] == h), "lost": True, "error": "файлов нет на месте"} for h in kept]}
+            self.cards = [h for h in self.cards if h not in gone]; self.list = [r for r in self.list if r["hash"] not in gone]; return 200
         if a in ("move", "files") and not self.new: return 400
         if a == "files" and set(q["was"]) != {f["id"] for f in r["files"]}: return 409
         if a == "pause": r.update(state="paused", now="paused")
         elif a == "resume": r.update(state="queue", now="waiting")
         elif a == "remove" and self.lost and not q.get("forget"): return 409
-        elif a == "remove": self.list.remove(r)
+        elif a == "remove": self.list.remove(r); return 500 if self.stays else 200
         elif a == "move":
             i = self.list.index(r); self.list.insert({"top": 0, "up": max(0, i - 1), "down": i + 1}[q["to"]], self.list.pop(i))
         elif a == "files" and len(q["files"]) > len(r["files"]):
@@ -99,12 +103,14 @@ def serve(world, port):
             if self.path == "/torrent/upload": w.said.append({"upload": b"save" in b}); w.opened = w.info = True; return self.send({"hash": NEW, "title": "Зимняя рыбалка"})
             q = json.loads(b or b"{}")
             if self.path == "/downloads" and w.refuse: w.said.append(q); return self.send({"error": "не хватает места"}, 507)
-            if self.path == "/downloads": time.sleep(w.slow); code = w.act(q); return self.send(w.show() if code == 200 else {"error": "unknown action", "lost": w.lost}, code)
+            if self.path == "/downloads": time.sleep(w.slow); code = w.act(q); return self.send(dict(w.show(), removed=w.removed) if q["action"] == "remove_all" else w.show() if code == 200 else {"error": "unknown action", "lost": w.lost, **({"error": "файл не стёрт: /films/x.mkv", "stays": "/films/x.mkv"} if code == 500 else {})}, code)
             if self.path == "/viewed": return self.send([{"file_index": 1}] if q["hash"] == HASH[0] else [])
             if self.path == "/torrents":
                 files = lambda n: [{"id": k + 1, "path": f"x/Серия {k + 1}.mkv", "length": 2 * G} for k in range(n)]
-                if q["action"] == "list": return self.send([{"hash": HASH[1], "title": EVIL, "stat": 3, "torrent_size": 16 * G, "file_stats": files(8)}])
+                name = lambda h: next((r["title"] for r in w.list if r["hash"] == h), "Без загрузки")
+                if q["action"] == "list": return self.send([{"hash": h, "title": name(h), "stat": 3, "torrent_size": 16 * G, "file_stats": files(8)} for h in w.cards])
                 w.said.append(q)
+                if q["action"] == "rem": w.cards = [h for h in w.cards if h != q["hash"]]; return self.send({})
                 if q["action"] == "add": w.opened = True; return self.send({"hash": NEW, "title": "Зимняя рыбалка", "stat": 1})
                 return self.send({"hash": NEW, "title": "Зимняя рыбалка", "file_stats": files(40) if w.info else []})
             self.send({}, 404)
@@ -123,6 +129,8 @@ def main():
         for wide in only:
             world[0] = World(True); page(br, url, world, wide, shots)
             world[0] = World(False); old(br, url, world, wide, shots)
+            world[0] = World(True); card(br, url, world, wide, shots)
+            every(br, url, world, wide, shots)
         br.close()
     print("не прошло:", len(bad), bad if bad else ""); return 1 if bad else 0
 
@@ -204,6 +212,83 @@ def old(br, url, world, wide, shots):
     ok(n + "без новых полей работает", "undefined" not in t and "NaN" not in t and "качается" in t, t); ok(n + "кнопок порядка, пиров и трекеров нет", not pg.locator("[data-a^='dlmove:'],[data-a='dltab:peers'],[data-a='dltab:track']").count()); ok(n + "добавить файл можно, снять нельзя", pg.is_enabled("[data-df='1']") and pg.is_disabled("[data-df='5']")); pg.click("[data-df='1']"); pg.wait_for_selector("[data-df='1']:checked"); ok(n + "ошибок нет", not pg.errs and over(pg) <= 0, pg.errs)
     if shots: pg.screenshot(path=f"{shots}/{'pc' if wide > 800 else 'phone'}-old.png")
     pg.context.close()
+
+
+def card(br, url, world, wide, shots):
+    """«Удалить» на странице раздачи: вопрос про файлы, только если они есть."""
+    w, big = world[0], wide > 800; n = ("ПК" if big else "телефон") + ", удаление: "; w.cards = [*HASH[:1], *HASH[2:], NEW]; pg = tab(br, wide); see = lambda s: pg.locator(s + ":visible")
+    shot = lambda k: shots and pg.screenshot(path=f"{shots}/{'pc' if big else 'phone'}-{k}.png")
+    did = lambda: [(q["action"], q.get("erase"), q.get("forget")) for q in w.said if q.get("action") in ("remove", "rem")]
+    text = lambda: see(".c .box").first.inner_text()
+
+    def ask(h, first=True):
+        w.said.clear(); pg.goto(f"{url}/#{h}"); pg.reload(); see("[data-a=del]").wait_for(); pg.wait_for_timeout(300); see("[data-a=del]").click()
+        if first: see("[data-a='delgo:wipe']").wait_for()
+
+    def gone(h, want):
+        for _ in range(40):
+            if h not in w.cards: break
+            pg.wait_for_timeout(50)
+        pg.wait_for_timeout(200); return did() == want and not see("[data-a=del]").count()
+
+    a, seed, part, plain, off = HASH[0], HASH[6], HASH[5], HASH[3], HASH[7]
+    ask(a); t = text(); ok(n + "есть и готовое, и недокачанное: сказано", "Отпуск на озере" in t and "4.8 ГБ" in t.replace(",", ".") and "Недокачанные файлы сотрутся" in t and "готовые файлы оставить" in t, t)
+    ok(n + "до ответа ничего не удалено, фокус на «Отменить», не шире экрана", not did() and pg.evaluate("document.activeElement.getAttribute('data-a')") == "delno" and over(pg) <= 0); shot("delete-part")
+    pg.wait_for_timeout(2300); ok(n + "опрос вопрос не закрывает", see("[data-a='delgo:wipe']").count() == 1)
+    see("[data-a=delno]").click(); ok(n + "«Отменить»: всё на месте", not see(".c .box").count() and not did() and a in w.cards)
+    see("[data-a=del]").click(); see("[data-a='delgo:wipe']").click(); ok(n + "вместе с файлами: сперва загрузка, потом раздача", gone(a, [("remove", True, False), ("rem", None, None)]), did())
+    ask(seed); t = text(); ok(n + "всё скачано: про недокачанное не пишем", "Недокачанные" not in t and "Удалить, файлы оставить" in t, t); shot("delete")
+    see("[data-a='delgo:keep']").click(); ok(n + "файлы оставить", gone(seed, [("remove", False, False), ("rem", None, None)]) and "остались на диске" in pg.inner_text("#msg"), did())
+    ask(part); ok(n + "готовых файлов нет: «оставить» не обещаем", not see("[data-a='delgo:keep']").count() and "Недокачанные файлы сотрутся" in text(), text())
+    ask(plain, False); pg.wait_for_selector("text=Точно удалить?"); pg.wait_for_timeout(400); ok(n + "на диске пусто: вопроса про файлы нет", not see(".c .box").count() and not did()); see("[data-a=del]").click(); ok(n + "и загрузка отменяется тоже", gone(plain, [("remove", False, False), ("rem", None, None)]), did())
+    r = next(r for r in w.list if r["hash"] == HASH[2]); r["known"] = False; [f.update(have=0, done=False) for f in r["files"]]; ask(HASH[2]); ok(n + "неизвестно, сколько скачано: спрашиваем", "пока неизвестно" in text() and see("[data-a='delgo:keep']").count() == 1, text())
+    ask(HASH[8]); ok(n + "файлы пропали: спрашиваем", "пока неизвестно" in text(), text())
+    w.lost = True; ask(off); see("[data-a='delgo:wipe']").click(); see("[data-a='delgo:list']").wait_for(); ok(n + "диск отключён: раздача на месте", did() == [("remove", True, False)] and off in w.cards and "диск не подключён" in text(), did()); shot("delete-lost"); w.said.clear()
+    see("[data-a='delgo:list']").click(); ok(n + "диск отключён: только из списка", gone(off, [("remove", False, True), ("rem", None, None)]), did()); w.lost = False
+    bad4 = next(r for r in w.list if r["hash"] == HASH[4]); bad4.update(error="такой файл уже есть", why="error", now="blocked", made=False); ask(HASH[4], False); pg.wait_for_selector("text=Точно удалить?"); pg.wait_for_timeout(400); ok(n + "на диске чужой файл, а не наш: вопроса нет", not see(".c .box").count() and not did())
+    w.stays = True; ask(HASH[8]); see("[data-a='delgo:wipe']").click(); ok(n + "файл не стёрся: сказано, раздача удалена", gone(HASH[8], [("remove", True, False), ("rem", None, None)]) and "не стёрт" in pg.inner_text("#msg"), (did(), pg.inner_text("#msg"))); w.stays = False
+    # вопрос открыт, и тут докачался первый файл: на месте «Отменить» не появляется «стереть»
+    r = next(r for r in w.list if r["hash"] == HASH[5]); ask(HASH[5]); at = see("[data-a=delno]").bounding_box(); r["files"][0].update(have=2 * G, done=True); see("[data-a='delgo:keep']").wait_for(); under = pg.evaluate("([x,y])=>{const e=document.elementFromPoint(x,y).closest('[data-a]');return e&&e.getAttribute('data-a')}", [at["x"] + at["width"] / 2, at["y"] + at["height"] / 2]); ok(n + "докачался при вопросе: на месте «Отменить» нет «стереть»", under != "delgo:wipe", under)
+    w.slow = .5; see("[data-a='delgo:keep']").click(); ok(n + "нажали: кнопок больше нет, второй раз не нажать", not see(".c .box").count()); w.slow = 0; ok(n + "и раздача удалена", gone(HASH[5], [("remove", False, False), ("rem", None, None)]), did())
+    # загрузку добавили с другого устройства между двумя нажатиями: страница о ней ещё не знает
+    w.list = []; pg.reload(); ask(NEW, False); pg.wait_for_selector("text=Точно удалить?"); pg.wait_for_timeout(400); w.list = [dict(w.one(0, "Зимняя рыбалка", "done", "done", 1, have=1), hash=NEW)]; see("[data-a=del]").click(); see("[data-a='delgo:wipe']").wait_for(); ok(n + "успело скачаться: всё равно спрашиваем", not did(), did())
+    w.list = []; pg.reload(); ask(NEW, False); pg.wait_for_timeout(400); see("[data-a=del]").click(); ok(n + "загрузки нет: только раздача", gone(NEW, [("rem", None, None)]), did())
+    ok(n + "ошибок на странице нет", not pg.errs, pg.errs); pg.context.close()
+
+
+def every(br, url, world, wide, shots):
+    """«Удалить все раздачи» в настройках: один вопрос на всех, отключённый диск остальным не мешает."""
+    big = wide > 800; n = ("ПК" if big else "телефон") + ", удалить все: "; pg = tab(br, wide); see = lambda s: pg.locator(s + ":visible"); note = lambda: pg.inner_text("#msg")
+    shot = lambda k: shots and pg.screenshot(path=f"{shots}/{'pc' if big else 'phone'}-{k}.png")
+
+    def start(cards, **o):
+        w = world[0] = World(True); w.cards = list(cards); [setattr(w, k, v) for k, v in o.items()]
+        pg.goto(url + "/#settings"); pg.reload(); see("[data-a='grp:danger']").wait_for(); pg.wait_for_timeout(400)
+        if not see("[data-a=wipe]").count(): see("[data-a='grp:danger']").click()
+        see("[data-a=wipe]").click(); return w
+    known = lambda w: [q.get("known") for q in w.said if q.get("action") == "remove_all"]
+    did = lambda w: [(q["action"], q.get("erase"), q.get("forget"), q.get("hashes")) for q in w.said if q.get("action") in ("remove", "rem", "wipe", "remove_all")]
+    text = lambda: see(".c .box").first.inner_text()
+
+    w = start([*HASH[:1], HASH[3], HASH[6], HASH[7], NEW]); see("[data-a='wipego:wipe']").wait_for(); t = text().replace(",", ".")
+    ok(n + "сказано, у скольких есть файлы и сколько места", "У 3 из них" in t and "11 ГБ" in t and "Недокачанные файлы сотрутся" in t and "готовые файлы оставить" in t, t)
+    ok(n + "до ответа ничего не удалено, фокус на «Отменить», не шире экрана", not did(w) and pg.evaluate("document.activeElement.getAttribute('data-a')") == "delno" and over(pg) <= 0, over(pg)); see(".c .box").first.scroll_into_view_if_needed(); shot("wipe-ask")
+    ok(n + "выделено «оставить»", "p" in see("[data-a='wipego:keep']").get_attribute("class").split())
+    pg.wait_for_timeout(2300); ok(n + "опрос вопрос не закрывает", see("[data-a='wipego:wipe']").count() == 1)
+    see("[data-a=delno]").click(); ok(n + "«Отменить»: всё на месте", not see(".c .box").count() and not did(w) and len(w.cards) == 5)
+    see("[data-a=wipe]").click(); w.slow = .5; see("[data-a='wipego:keep']").click(); ok(n + "пока удаляем, второй раз не нажать", see("[data-a=wipe]").is_disabled() and not see(".c .box").count())
+    pg.wait_for_function("!document.querySelector('[data-a=wipe]').disabled"); ok(n + "файлы оставить: один запрос", did(w) == [("remove_all", False, False, None)] and not w.cards and "остались на диске" in note(), (did(w), note())); ok(n + "сказано, о каких загрузках спросили", sorted(known(w)[0]) == sorted([*HASH[:1], HASH[3], HASH[6], HASH[7]]) and len(known(w)) == 1, known(w))
+    ok(n + "чужие загрузки не тронуты", [r["hash"] for r in w.list] == [HASH[i] for i in (1, 2, 4, 5, 8)])
+    w = start([HASH[6]]); see("[data-a='wipego:wipe']").wait_for(); ok(n + "всё скачано: про недокачанное не пишем", "Недокачанные" not in text(), text()); see("[data-a='wipego:wipe']").click(); pg.wait_for_function("document.querySelector('#msg').textContent==='Удалено'"); ok(n + "вместе с файлами", did(w) == [("remove_all", True, False, None)], did(w))
+    w = start([HASH[5]]); see("[data-a='wipego:wipe']").wait_for(); ok(n + "готовых нет: «оставить» не обещаем", not see("[data-a='wipego:keep']").count())
+    w = start([HASH[8], HASH[6]]); see("[data-a='wipego:wipe']").wait_for(); ok(n + "сколько скачано, неизвестно: так и пишем", "пока неизвестно" in text(), text())
+    w = start([HASH[3], NEW]); pg.wait_for_selector("text=Точно удалить?"); pg.wait_for_timeout(400); ok(n + "на диске пусто: вопроса про файлы нет", not see(".c .box").count() and not did(w)); see("[data-a=wipe]").click(); pg.wait_for_timeout(400); ok(n + "и удалено", did(w) == [("remove_all", False, False, None)] and not w.cards, did(w))
+    # диск одной отключён, у другой не стёрся файл; название с разметкой остаётся текстом
+    w = start([HASH[1], HASH[6], HASH[7]], off={HASH[1]}, stays=True); see("[data-a='wipego:wipe']").click(); see("[data-a='wipego:list']").wait_for(); t = text()
+    ok(n + "диск отключён: итог и что осталось", "Удалено раздач: 2" in t and EVIL in t and "диск не подключён" in t and "/films/x.mkv" in t and w.cards == [HASH[1]] and not pg.evaluate("window.pwned"), t); ok(n + "итог не шире экрана", over(pg) <= 0, over(pg)); see(".c .box").first.scroll_into_view_if_needed(); shot("wipe-lost")
+    w.said.clear(); w.stays = False; w.cards.append(NEW); see("[data-a='wipego:list']").click(); pg.wait_for_timeout(500); ok(n + "убрать из списка — только названные", did(w) == [("remove_all", False, True, [HASH[1]])] and w.cards == [NEW] and not see(".c .box").count(), (did(w), w.cards))
+    w = start([HASH[6]]); see("[data-a='wipego:wipe']").wait_for(); w.refuse = True; see("[data-a='wipego:wipe']").click(); pg.wait_for_timeout(400); ok(n + "сервер отказал: сказано, кнопка снова работает", "не хватает места" in note() and see("[data-a=wipe]").is_enabled() and w.cards == [HASH[6]], note())
+    ok(n + "ошибок на странице нет", not pg.errs, pg.errs); pg.context.close()
 
 
 if __name__ == "__main__": sys.exit(main())

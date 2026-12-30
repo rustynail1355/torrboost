@@ -2,7 +2,7 @@
 # TorrBoost on Linux without Docker: installs the program and a systemd service. Asks no questions.
 #
 #   sudo sh install.sh                    install the latest release or update to it
-#   sudo sh install.sh --version 3.3.0    the same for the named release
+#   sudo sh install.sh --version 3.3.1    the same for the named release
 #   sudo sh install.sh --local            from an unpacked archive: install the program next to this file, without internet
 #   sudo sh install.sh rollback           bring back the previous program
 #   sudo sh install.sh remove             remove the program and the service; settings and torrents stay
@@ -17,7 +17,7 @@
 # TorrBoost на Linux без Docker: ставит программу и службу systemd. Вопросов не задаёт.
 #
 #   sudo sh install.sh                    поставить последний выпуск или обновиться до него
-#   sudo sh install.sh --version 3.3.0    то же для названного выпуска
+#   sudo sh install.sh --version 3.3.1    то же для названного выпуска
 #   sudo sh install.sh --local            из распакованного архива: поставить программу, которая лежит рядом, без интернета
 #   sudo sh install.sh rollback           вернуть прежнюю программу
 #   sudo sh install.sh remove             убрать программу и службу; настройки и раздачи остаются
@@ -199,7 +199,7 @@ pick_lang() {
 
 usage() {
   local me='sudo sh install.sh'
-  fill usage.install; printf '%s\n    %s\n' "$me [--version 3.3.0]" "$T"
+  fill usage.install; printf '%s\n    %s\n' "$me [--version 3.3.1]" "$T"
   fill usage.local; printf '%s\n    %s\n' "$me --local" "$T"
   fill usage.rollback; printf '%s\n    %s\n' "$me rollback" "$T"
   fill usage.remove; printf '%s\n    %s\n\n' "$me remove" "$T"
@@ -232,7 +232,7 @@ fetch() {
   if [ -n "$here" ]; then
     say from_folder "$here"
     cp "$here/torrserver" "$tmp/new"
-    cp "$here/torrserver.conf.example" "$tmp/conf" 2>/dev/null || true
+    cp "$here/torrserver.conf.$lang.example" "$tmp/conf" 2>/dev/null || cp "$here/torrserver.conf.example" "$tmp/conf" 2>/dev/null || true
     return
   fi
   cpu=$(arch) || exit 1
@@ -249,7 +249,9 @@ fetch() {
   get "$from/$file" "$tmp/a.tar.gz" || die noload "$from/$file"
   [ "$(sha256sum < "$tmp/a.tar.gz" | cut -d' ' -f1)" = "$want" ] || die badsum
   tar -xzOf "$tmp/a.tar.gz" "${file%.tar.gz}/torrserver" > "$tmp/new" || die noinside
-  tar -xzOf "$tmp/a.tar.gz" "${file%.tar.gz}/torrserver.conf.example" > "$tmp/conf" 2>/dev/null || rm -f "$tmp/conf"
+  # Образец на языке человека; его нет — английский, он без метки. До 3.3.1 без метки лежал русский, и он был один.
+  tar -xzOf "$tmp/a.tar.gz" "${file%.tar.gz}/torrserver.conf.$lang.example" > "$tmp/conf" 2>/dev/null ||
+    tar -xzOf "$tmp/a.tar.gz" "${file%.tar.gz}/torrserver.conf.example" > "$tmp/conf" 2>/dev/null || rm -f "$tmp/conf"
 }
 
 # Пояснения внутри — сразу на двух языках: по этому файлу сценарий узнаёт, менялась ли служба.

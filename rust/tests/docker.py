@@ -167,7 +167,8 @@ def tests():
         say("ffmpeg и ffprobe в образе нет", b.run("sh", "-c", "command -v ffmpeg ffprobe").stdout, "")
         say("лицензии в образе", b.run("sh", "-c", "cat /usr/share/licenses/LICENSE.md /usr/share/licenses/torrserver/*").stdout, lambda t: "BusyBox" in t and "GNU GENERAL PUBLIC LICENSE" in t and "Version 2, June 1991" in t and "Source code: " in t)
     say("кэш в памяти, папка кэша пуста", b.run("ls", "-A", "/cache").stdout, "")
-    say("файл настроек положен", b.run("test", "-s", "/opt/ts/config/torrserver.conf").returncode, 0)
+    say("файл настроек положен, без LANG английский", b.run("head", "-1", "/opt/ts/config/torrserver.conf").stdout, lambda t: "settings" in t)
+    r = Box("-e", "LANG=ru_RU.UTF-8"); say("с LANG=ru_RU.UTF-8 русский", r.run("head", "-1", "/opt/ts/config/torrserver.conf").stdout, lambda t: "настройки" in t); r.rm()
     say("проверка здоровья", b.health(), 0)
     ver = b.run("torrserver", "--version").stdout.split()[-1]
     say("версия программы и метки образа одна", (ver, sh("docker", "image", "inspect", "-f", '{{index .Config.Labels "org.opencontainers.image.version"}}', IMG).stdout.strip()), lambda p: p[0] == p[1] and re.match(r"\d+\.\d+\.\d+", p[0]))
@@ -255,7 +256,7 @@ def tests():
     say("проверка здоровья пароля не требует", b.health(), 0)
     b.rm()
     for v in "TS_PROXYURL=gopher://u:SECRET@1.2.3.4:1", "TS_MAX_SIZE=много", "TS_SSL_CERT_PATH=/нет", "TS_SSL_PORT=8090":
-        b = Box("-e", v, "-e", "TS_SSL_ENABLE=1", wait=False); code = sh("docker", "wait", b.name).stdout.strip()
+        b = Box("-e", v, "-e", "TS_SSL_ENABLE=1", "-e", "LANG=ru", wait=False); code = sh("docker", "wait", b.name).stdout.strip()
         say(v.split("=")[0] + ": не запускается и объясняет", (code, b.log()), lambda r: r[0] == "1" and any(w in r[1] for w in ("ОШИБКА", "прокси бывает", "нужно число", *(["HTTPS в TorrBoost Mini нет"] if MINI else []))) and "SECRET" not in r[1]); b.rm()
     if not MINI:
         drop = folder("drop")

@@ -81,19 +81,39 @@ fn problems(text: &str) -> String {
 }
 
 const EXAMPLE: &str = include_str!("../../../torrserver.conf.example");
+const EXAMPLE_RU: &str = include_str!("../../../torrserver.conf.ru.example");
 
 /// Образец с включёнными строками: каждая обычная.
-fn switched_on() -> String {
+fn switched_on(sample: &str) -> String {
     let on = |l: &str| match l.strip_prefix('#') {
         Some(r) if r.starts_with(|c: char| c.is_ascii_lowercase()) => r.to_string(),
         _ => l.to_string(),
     };
-    EXAMPLE.lines().map(|l| on(l) + "\n").collect()
+    sample.lines().map(|l| on(l) + "\n").collect()
+}
+
+/// Русский и английский образцы различаются только пояснениями: строка в строку те же разделы, имена и значения.
+#[test]
+fn examples_are_the_same() {
+    let code = |l: &str| match l.strip_prefix('#') {
+        Some(r) if !r.starts_with(|c: char| c.is_ascii_lowercase()) => "#".to_string(),
+        _ => l.split(" #").next().unwrap().trim_end().to_string(),
+    };
+    for (i, (en, ru)) in EXAMPLE.lines().zip(EXAMPLE_RU.lines()).enumerate() {
+        assert_eq!(code(en), code(ru), "строка {}", i + 1);
+        assert_eq!(en.contains('#'), ru.contains('#'), "строка {}: пояснение есть только в одном", i + 1);
+        assert!(!en.contains(|c| ('\u{400}'..='\u{4ff}').contains(&c)), "строка {}: {en}", i + 1);
+    }
+    assert_eq!(EXAMPLE.lines().count(), EXAMPLE_RU.lines().count());
+    for text in [EXAMPLE, EXAMPLE_RU] {
+        assert_eq!(problems(text), "");
+        assert_eq!(Conf::parse(&switched_on(text)).problems, []);
+    }
 }
 
 #[test]
 fn example_has_every_key() {
-    let c = Conf::parse(&switched_on());
+    let c = Conf::parse(&switched_on(EXAMPLE));
     assert_eq!(c.problems, []);
     for (i, k) in KEYS.iter().enumerate() {
         let l = c.set[i].as_ref().unwrap_or_else(|| panic!("в образце нет {}", k.name));
@@ -122,7 +142,7 @@ fn defaults_everywhere_the_same() {
     };
     assert_eq!(e, want);
     let text: String =
-        switched_on().lines().filter(|l| !l.starts_with("until") && !l.starts_with("then")).map(|l| format!("{l}\n")).collect();
+        switched_on(EXAMPLE).lines().filter(|l| !l.starts_with("until") && !l.starts_with("then")).map(|l| format!("{l}\n")).collect();
     let on = page(&text);
     assert_eq!(on.c.old(true), p.c.old(true));
     for it in p.c.items() {

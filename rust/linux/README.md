@@ -10,7 +10,7 @@ curl -fsSL https://github.com/rustynail1355/torrboost/releases/latest/download/i
 
 | Команда | Что делает |
 |---|---|
-| `sudo sh install.sh --version 3.3.0` | ставит названный выпуск |
+| `sudo sh install.sh --version 3.3.1` | ставит названный выпуск |
 | `sudo sh install.sh --port 8097` | первая установка на другом порту, если 8090 занят, например прежним TorrServer |
 | `sudo sh install.sh --fuse /srv/torrents` | показывает раздачи папкой на этом компьютере, нужен пакет `fuse3`. Папка должна быть новой или пустой |
 | `sudo sh install.sh --lang ru` | сообщения по-русски, `--lang en` — по-английски. Без ключа — на языке системы. Одной командой: `curl … \| sudo sh -s -- --lang ru` |

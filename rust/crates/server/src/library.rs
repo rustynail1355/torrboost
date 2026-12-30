@@ -653,11 +653,16 @@ impl Library {
                 Err(e) => result = Err(e),
             }
         }
-        let _noting = lock(&self.noting);
-        if let Err(e) = self.recent.clear() {
-            result = Err(e.into());
+        if let Err(e) = self.clear_recent() {
+            result = Err(e);
         }
         (closed, result)
+    }
+
+    /// Забывает описания раздач, которых нет в списке.
+    pub fn clear_recent(&self) -> Result<()> {
+        let _noting = lock(&self.noting);
+        self.recent.clear().map_err(Into::into)
     }
 
     /// Читатель файла для плеера и модулей; закрытую раздачу из базы открывает.

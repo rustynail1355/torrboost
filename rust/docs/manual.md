@@ -164,7 +164,7 @@ The page has several test buttons, and they test different things:
 | “Preload” | loads the beginning of a file so that the film starts at once |
 | “Tracks” | which audio and subtitles the file has |
 | “Close” | disconnects the peers, the torrent stays in the list |
-| “Delete” | removes the torrent from the list together with its cache |
+| “Delete” | removes the torrent from the list together with its cache. If it is downloaded to files, it asks whether to [keep or erase them](#how-to-download) |
 
 ## Watching
 
@@ -328,7 +328,9 @@ Without a password anyone on the home network can change this folder and write a
 - If the disk with the files is disconnected, “Remove” refuses: they cannot be erased. Connect it, or press “Remove from the list only”, and the files stay on the disk, while downloads from this folder that have not started are paused.
 - Watching comes first. The server downloads and seeds only when whoever is watching has data in reserve. If the “Downloads” tab says that a download is paused or slowed down because someone is watching, it is not a fault: it continues by itself, and the page does not show the time left meanwhile.
 - You can watch while the torrent is still downloading.
-- Deleting a torrent from the “Torrents” list does not cancel the download. Cancel it on the “Downloads” tab.
+- “Delete” on the page of a torrent cancels its download too. If something is on the disk, it asks first: “Delete, keep the files” or “Delete together with the files”. Unfinished files are erased in any case; if there are no finished ones, the first choice is not offered. Only the files of this torrent are erased, everything else in the folder is left alone. A finished file that you unticked earlier stays too.
+- “Delete all torrents” in the settings works the same way: one question for all of them. If the disk with the files of some torrents is disconnected, those stay in the list and the rest are deleted; the page names them and offers to remove them from the list only.
+- If you delete a torrent in Lampa, the bot or another app, the download is not cancelled and the files stay. Cancel it on the “Downloads” tab.
 - The server still gives what it downloaded to others: until it has given the same amount or until a day has passed, whichever comes first. Change this with the [`seed_ratio`](#download-seed_ratio) and [`seed_time`](#download-seed_time) lines.
 - A power cut may lose up to 30 seconds of the download; they are downloaded again.
 
@@ -971,7 +973,7 @@ path  = /cache
 #ahead = 95%           # a hash at the start: the line is off, the default value is shown
 ```
 
-If there is no file, create it yourself or change any setting on the page. A sample with all the lines is [torrserver.conf.example](https://github.com/rustynail1355/torrboost/blob/main/rust/torrserver.conf.example); in Docker it appears by itself.
+If there is no file, create it yourself or change any setting on the page. A sample with all the lines is [torrserver.conf.example](https://github.com/rustynail1355/torrboost/blob/main/rust/torrserver.conf.example); in Docker it appears by itself. The comments are in English; there is [a Russian one](https://github.com/rustynail1355/torrboost/blob/main/rust/torrserver.conf.ru.example) too, and `install.sh` and the Android app take it if the system language is Russian, Docker takes it with the `LANG=ru` variable. A file you already have is never replaced.
 
 ### What you can write on the right
 
@@ -1707,6 +1709,7 @@ The names are the same as in TorrServer. A variable takes priority over the file
 | `TS_MAX_SIZE` | file size limit in bytes |
 | `TS_RDB=1` | read only |
 | `TS_LOG_PATH`, `TS_WEB_LOG_PATH` | the log and requests files |
+| `LANG` | `ru` — Russian comments in a new `torrserver.conf`, Russian `--help` and messages about options; otherwise English |
 | `TZ` | time zone for the log: Moscow is `MSK-3` |
 
 An unknown variable `TS_…` with the words AUTH, PASS, ALLOW, SSL or HTTPS in its name stops the startup: it may be a typo in a protection. About the others the server writes to the log and keeps working.
@@ -1785,7 +1788,7 @@ Another site sent the command, or an address like `/shutdown` was typed right in
 | In the log | Why | What to do |
 |---|---|---|
 | `порт [::]:8090 не открыт` (port not open) | the port is taken, most often by a second TorrServer | stop it or change the port |
-| `незнакомый ключ` (unknown option), `нужно значение` (value needed) | a typo in a launch option or a Docker variable | fix it, the list is in `--help` |
+| `unknown option`, `a value is needed` | a typo in a launch option or a Docker variable | fix it, the list is in `--help` |
 | `HTTPS не запустился` (HTTPS did not start) | the HTTPS port is taken or the `[https]` lines do not fit each other | fix it or put `https = no` for a while |
 | `Permission denied` in Docker | the folder belongs to another user | `sudo chown -R 1000:1000 config cache` |
 
@@ -1955,11 +1958,13 @@ curl $S/downloads -H 'Content-Type: application/json' -d '{"action":"pause","has
 curl $S/downloads -H 'Content-Type: application/json' -d '{"action":"remove","hash":"'$H'","erase":false}'
 ```
 
-- Actions: `add`, `pause`, `resume`, `check`, `remove`, `move`, `files`, `cancel`. The reply is always the whole list.
+- Actions: `add`, `pause`, `resume`, `check`, `remove`, `remove_all`, `move`, `files`, `cancel`. The reply is always the whole list.
 - `move` changes the order, the `to` field is `top`, `up` or `down`. `files` sets the whole new set of numbers. `cancel` closes a torrent that was opened only to choose files.
 - The `now` field says what is happening with a torrent: `loading`, `yields`, `waiting`, `info`, `stalled`, `blocked`, `checking`, `paused`, `seeding`, `seed_waiting`, `done`. Details of one torrent, with peers and trackers: `GET /downloads?hash=HASH`.
 - `add` accepts the `hash` of a torrent from the list or a `link`. Without `files` everything is downloaded.
 - `remove` with `"erase":true` also erases finished files, and they cannot be brought back. If the disk is disconnected, the answer is 409 with `"lost":true`; `"forget":true` removes from the list only and leaves the files alone.
+- `rem` in `/torrents` does not cancel the download and does not erase files. To delete a torrent together with its files, send two requests: first `remove` with `"erase":true` here, then, after a 200 answer, `rem` there. A 500 answer with a `stays` field means that the torrent has left the downloads but the named file was not erased: you may send `rem`, and erase the file yourself. The `have` and `done` fields of the files in `GET /downloads` show whether there is anything to erase; with `"known":false` it is not known yet, and `"made":false` means that the server has put nothing on the disk.
+- `remove_all` deletes all torrents from the list together with their downloads, `erase` and `forget` mean the same as for `remove`. With `"hashes":[…]` it deletes only these; a `hash` field here is error 400. With `"known":[…]` it leaves the downloads that are not in it: they were added after you asked the user. The `removed` field of the answer says what came of it: `count` is how many were deleted, `kept` is which were not and why (`"lost":true` means that the disk is disconnected), `stays` is which files were not erased. The answer is 200 even if some torrents stayed. `wipe` in `/torrents` works as before: it leaves the downloads and the files alone.
 - Sizes are in bytes. An error is a 4xx or 5xx code with the reason in the `error` field: 409 means not possible now, 507 means not enough space.
 
 ### Changing settings

@@ -81,7 +81,9 @@ else
   # Проверяем записью: root без лишних прав (cap_drop) тоже может не иметь доступа, а test -w этого не видит.
   if (: >"$conf/.probe") 2>/dev/null; then
     rm -f "$conf/.probe"
-    [ -e "$conf/torrserver.conf" ] || cp /usr/share/torrserver/torrserver.conf.example "$conf/torrserver.conf"
+    # Пояснения в нём — на языке из LANG, как у --help; без неё английские. Файл, который уже есть, не трогаем.
+    case ${LC_ALL:-${LC_MESSAGES:-$LANG}} in [rR][uU] | [rR][uU][-_.@]*) sample=torrserver.conf.ru.example ;; *) sample=torrserver.conf.example ;; esac
+    [ -e "$conf/torrserver.conf" ] || cp "/usr/share/torrserver/$sample" "$conf/torrserver.conf"
   else
     echo "ОШИБКА: пользователь $(id -u):$(id -g) не может писать в $conf, настройки не сохранятся. Поправьте владельца папки на своей машине: chown -R $(id -u):$(id -g) <папка>" >&2
   fi

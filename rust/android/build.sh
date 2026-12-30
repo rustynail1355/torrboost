@@ -30,7 +30,11 @@ cp "$W/dex/classes.dex" "$W/apk/"
 cp "/src/out/torrserver-${pre}android-armv7" "$W/apk/lib/armeabi-v7a/libtorrserver.so"
 cp "/src/out/torrserver-${pre}android-arm64" "$W/apk/lib/arm64-v8a/libtorrserver.so"
 cp /src/out/licenses/{LICENSE,THIRD-PARTY.txt,SOURCE.txt} "$W/apk/assets/"
-if [ "$kind" = mini ]; then sh /src/docker/image/mini-conf.sh; else cat /src/torrserver.conf.example; fi > "$W/apk/assets/torrserver.conf"
+if [ "$kind" = mini ]; then
+  sh /src/docker/image/mini-conf.sh > "$W/apk/assets/torrserver.conf"; sh /src/docker/image/mini-conf.sh ru > "$W/apk/assets/torrserver.ru.conf"
+else
+  cp /src/torrserver.conf.example "$W/apk/assets/torrserver.conf"; cp /src/torrserver.conf.ru.example "$W/apk/assets/torrserver.ru.conf"
+fi
 (cd "$W/apk" && zip -q -9 -r "$W/app.apk" .)
 $T/zipalign -f 4 "$W/app.apk" "$W/aligned.apk"
 $T/apksigner sign --ks /key/apk.p12 --ks-pass file:/key/password --v4-signing-enabled false --out "$W/signed.apk" "$W/aligned.apk"
