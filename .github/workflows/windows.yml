@@ -47,8 +47,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $info = (Get-Item torrserver.exe).VersionInfo
           $info | Format-List ProductName, ProductVersion, FileVersion, OriginalFilename
-          if ($info.ProductName -ne 'TorrServer Boost') { throw "ProductName: '$($info.ProductName)'" }
+          if ($info.ProductName -ne 'TorrBoost') { throw "ProductName: '$($info.ProductName)'" }
           $said = (./torrserver.exe --version | Out-String).Trim()
+          # --version пока называет прежнее имя: docs/update.md, «Смена имени».
           if ($said -ne "TorrServer Boost $($info.ProductVersion)") { throw "--version: '$said'" }
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$($info.ProductVersion)" -ne $env:GITHUB_REF_NAME) { throw "version is not $env:GITHUB_REF_NAME" }
 

@@ -29,7 +29,7 @@ def html():
 
 class World:
     """Состояние подставного сервера. new — есть ли новые поля и действия."""
-    def __init__(self, new): self.new, self.said, self.yields, self.path, self.opened, self.info, self.slow, self.refuse, self.late = new, [], False, "/films", False, False, 0, False, 0; self.list = [
+    def __init__(self, new): self.lost = False; self.new, self.said, self.yields, self.path, self.opened, self.info, self.slow, self.refuse, self.late = new, [], False, "/films", False, False, 0, False, 0; self.list = [
         self.one(0, "Отпуск на озере", "queue", "loading", 4, have=.6, down=5.2e6, up=4e5, peers=18, seeders=12, eta=660),
         self.one(1, EVIL, "queue", "loading", 8, have=.35, skip=4, down=3.2e6, peers=9, seeders=4, eta=1700),
         self.one(2, "Уроки гитары", "queue", "stalled", 2, have=.1, retry=1500, peers=2, why="stalled"),
@@ -66,6 +66,7 @@ class World:
         if a == "files" and set(q["was"]) != {f["id"] for f in r["files"]}: return 409
         if a == "pause": r.update(state="paused", now="paused")
         elif a == "resume": r.update(state="queue", now="waiting")
+        elif a == "remove" and self.lost and not q.get("forget"): return 409
         elif a == "remove": self.list.remove(r)
         elif a == "move":
             i = self.list.index(r); self.list.insert({"top": 0, "up": max(0, i - 1), "down": i + 1}[q["to"]], self.list.pop(i))
@@ -98,7 +99,7 @@ def serve(world, port):
             if self.path == "/torrent/upload": w.said.append({"upload": b"save" in b}); w.opened = w.info = True; return self.send({"hash": NEW, "title": "Зимняя рыбалка"})
             q = json.loads(b or b"{}")
             if self.path == "/downloads" and w.refuse: w.said.append(q); return self.send({"error": "не хватает места"}, 507)
-            if self.path == "/downloads": time.sleep(w.slow); code = w.act(q); return self.send(w.show() if code == 200 else {"error": "unknown action"}, code)
+            if self.path == "/downloads": time.sleep(w.slow); code = w.act(q); return self.send(w.show() if code == 200 else {"error": "unknown action", "lost": w.lost}, code)
             if self.path == "/viewed": return self.send([{"file_index": 1}] if q["hash"] == HASH[0] else [])
             if self.path == "/torrents":
                 files = lambda n: [{"id": k + 1, "path": f"x/Серия {k + 1}.mkv", "length": 2 * G} for k in range(n)]
@@ -183,6 +184,9 @@ def page(br, url, world, wide, shots):
     w.yields = "slowed"; pg.wait_for_selector("#dlq >> text=Качается медленнее: идёт просмотр"); shot("slowed"); ok(n + "видно, что закачка идёт медленнее", see("#dly").count() == 0 and over(pg) <= 0)
     w.yields = "yields"; pg.wait_for_selector("#dly:not([hidden])"); pg.wait_for_selector("#dlq >> text=Пауза: идёт просмотр"); shot("yield"); ok(n + "видно, что закачка уступает", over(pg) <= 0); w.yields = False
     see(f"[data-a='dlopen:{HASH[7]}']").first.click(); pg.focus(f"[data-a='dldel:{HASH[7]}']"); pg.keyboard.press("Enter"); pg.wait_for_selector("[data-a=dlno]"); at = lambda: pg.evaluate("document.activeElement.getAttribute('data-a')"); ok(n + "клавиатура: фокус на «Отменить», потом снова на «Убрать»", at() == "dlno" and not pg.keyboard.press("Enter") and not pg.wait_for_timeout(200) and at() == f"dldel:{HASH[7]}", at()); pg.keyboard.press("Enter"); see(f"[data-a='dlrem:{HASH[7]}']").click(); ok(n + "«Убрать» оставляет готовое", said("remove", hash=HASH[7], erase=False)); pg.wait_for_selector(f"[data-a='dlopen:{HASH[7]}']", state="detached"); ok(n + "после «Убрать» виден список", see("#dlq").count() == 1)
+    # диск отключён: стереть нечего, убрать можно только из списка
+    w.lost = True; see(f"[data-a='dlopen:{HASH[8]}']").first.click(); see(f"[data-a='dldel:{HASH[8]}']").click(); see(f"[data-a='dlrem:{HASH[8]}:1']").click(); pg.wait_for_selector(f"[data-a='dlforget:{HASH[8]}']"); shot("lost"); ok(n + "без диска: сказано, раздача в списке", "нет на месте, диск не подключён" in see(".box").first.inner_text() and over(pg) <= 0 and any(r["hash"] == HASH[8] for r in w.list))
+    see(f"[data-a='dlforget:{HASH[8]}']").click(); pg.wait_for_selector(f"[data-a='dlopen:{HASH[8]}']", state="detached"); ok(n + "без диска: убрана только из списка", said("remove", hash=HASH[8], forget=True)); w.lost = False
     # окно сузили — остаёмся в списке, а не в подробностях, которых не открывали
     if big: see("[data-a='dlfl:all']").click(); pg.set_viewport_size({"width": 390, "height": 800}); pg.wait_for_timeout(2300); ok(n + "узкое окно: виден список", see("#dlq").count() == 1); pg.set_viewport_size({"width": wide, "height": 900})
     # докачалась под фильтром «Качаются»: выбор прежний

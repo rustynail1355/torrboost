@@ -14,6 +14,9 @@ const RAM_SHARE: f64 = 0.6;
 
 /// Без своей настройки предзагрузка не больше этого: половина кэша в 500 МБ качалась бы на 100 Мбит/с 22 секунды.
 const PRELOAD: f64 = (32 << 20) as f64;
+const NEXT: &str = "cache.next_episode";
+/// С такого кэша следующая серия готовится сама.
+const NEXT_FROM: f64 = (512u64 << 20) as f64;
 
 /// Поля TorrServer, которыми включаются модули.
 pub const SWITCHES: &[(&str, &str)] = &[
@@ -33,8 +36,17 @@ pub struct Values {
     sets: BTreeMap<String, BTreeMap<String, String>>,
     /// Доля предзагрузки — та, что стоит сама, её никто не выбирал.
     usual_preload: bool,
+    /// Про следующую серию человек ничего не писал.
+    usual_next: bool,
     /// Тот же набор для `/settings`.
     pub old: Old,
+}
+
+pub(crate) const PRELOAD_FIELD: &str = "PreloadCache";
+
+/// Номер строки `preload`, если в файле она записана размером.
+pub(crate) fn by_size(conf: &Conf) -> Option<usize> {
+    find("cache.preload").filter(|&i| matches!(&conf.set[i], Some(l) if matches!(l.val, Val::Size(_))))
 }
 
 /// Поля TorrServer с наложенным файлом.
@@ -57,6 +69,10 @@ pub fn merge(base: &Old, conf: &Conf, temp: &Old, ram: Option<u64>) -> Old {
     let top = ram.map_or(i64::MAX, |r| (r as f64 * RAM_SHARE) as i64);
     if !old::yes(&m, "UseDisk") && old::num(&m, "CacheSize") > top {
         m.insert("CacheSize".into(), top.into());
+    }
+    // Размер приложения видят долей того кэша, который вышел в итоге.
+    if let Some(i) = by_size(conf).filter(|_| !temp.contains_key(PRELOAD_FIELD)) {
+        conf.set[i].iter().for_each(|l| KEYS[i].write_old(&l.val, &mut m));
     }
     m
 }
@@ -121,13 +137,15 @@ impl Values {
                 sets.entry(id.into()).or_default().insert("ShowFSActiveTorr".into(), "true".into());
             }
         }
-        // Приложения присылают все поля сразу, и обычное число в них — ещё не выбор.
+        // Приложения присылают все поля сразу, и обычное число в них — ещё не выбор. Опечатка — то же, что строки нет (№139).
         let usual_preload = find("cache.preload").is_some_and(|i| {
-            conf.set[i].is_none()
+            (conf.set[i].is_none() || conf.has_problem("cache.preload"))
                 && flags.get(i).is_none_or(|f| f.is_none())
                 && matches!((&vals[i], usual(i)), (Val::Num(a), Val::Num(b)) if *a == b)
         });
-        Values { usual_preload, dir: dir.into(), vals, rules: conf.rules.clone(), modules, sets, old: all }
+        let usual_next =
+            find(NEXT).is_some_and(|i| (conf.set[i].is_none() || conf.has_problem(NEXT)) && flags.get(i).is_none_or(|f| f.is_none()));
+        Values { usual_preload, usual_next, dir: dir.into(), vals, rules: conf.rules.clone(), modules, sets, old: all }
     }
 
     /// Ключи запуска для модулей: они главнее файла.
@@ -157,8 +175,18 @@ impl Values {
 
     /// Сколько байт скачать до начала показа.
     pub fn preload(&self) -> u64 {
-        let size = self.num("cache.size") * self.num("cache.preload");
+        let cache = self.num("cache.size");
+        let size = match self.get("cache.preload") {
+            Val::Size(v) => v.min(cache),
+            _ => cache * self.num("cache.preload"),
+        };
         (if self.usual_preload { size.min(PRELOAD) } else { size }) as u64
+    }
+
+    /// Сколько байт следующей серии скачать заранее. Само это включено только при большом кэше, своя строка — при любом
+    /// (решение владельца).
+    pub fn next_episode(&self) -> u64 {
+        if self.usual_next && self.num("cache.size") < NEXT_FROM { 0 } else { self.num("cache.next_episode") as u64 }
     }
 
     pub fn yes(&self, name: &str) -> bool {
@@ -204,7 +232,7 @@ impl Values {
             cache_dir: (self.text("cache.place") == "disk").then(|| self.text("cache.path").into()),
             cache_size: n("cache.size") as u64,
             read_ahead: (n("cache.ahead") * 100.).round() as u8,
-            next_episode: n("cache.next_episode") as u64,
+            next_episode: self.next_episode(),
             clear_on_stop: y("cache.clear_on_stop"),
             peers_file: y("known_peers.save").then(|| self.dir.join("peers.txt")),
             blocklist: Some(self.dir.join("blocklist")),

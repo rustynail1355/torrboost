@@ -44,6 +44,7 @@ progress{display:block;width:100%;height:8px;margin:8px 0 6px;accent-color:var(-
 .gh{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:0;font-weight:600;text-align:left;min-height:50px}
 .s{display:grid;grid-template-columns:minmax(0,1fr) 44px 190px;align-items:center;border-bottom:1px solid var(--line);min-height:52px;grid-column-gap:6px}
 .s>div{padding:8px 0}.s .h{grid-column:1/-1}.s>input[type=checkbox]{justify-self:end}.s>.v{text-align:right;color:var(--dim)}
+.two{display:flex}.two input{min-width:0;flex:1}.two select{width:auto;flex:none;margin-left:6px}
 .s em{font-style:normal;font-size:14px;color:var(--dim);margin-left:8px}.s em.d{color:var(--red)}
 .ck{border-left:4px solid var(--line);padding:2px 0 2px 12px;margin:12px 0;max-width:64ch}.ck.ok{border-color:var(--acc)}.ck.bad{border-color:var(--red)}.ck em{font-style:normal;font-size:14px;color:var(--dim);margin-left:6px}.ck.ok em{color:var(--acc)}.ck.bad em{color:var(--red)}
 textarea{padding:10px;resize:vertical;display:block}.s>textarea{grid-column:1/-1;margin-bottom:10px}
@@ -66,5 +67,5 @@ pre{margin:8px 8px 8px 0;padding:8px;background:var(--soft);overflow:auto;white-
 .sel .bk{display:block}.sel header b,.sel .tab{display:none}
 .f .n{flex:1 0 calc(100% - 50px)}.f .a{flex:1 0 100%}.f .a>*{padding:0 13px 0 0}
 }
-@media(max-width:560px){.s{grid-template-columns:minmax(0,1fr) 44px 44px}.s.x{grid-template-columns:minmax(0,1fr) 44px}.s.x>input,.s.x>select,.s.x>button.k{grid-column:1/-1;margin-bottom:10px}.s.x>.v{grid-column:1/-1;text-align:left;margin:-6px 0 8px}
+@media(max-width:560px){.s{grid-template-columns:minmax(0,1fr) 44px 44px}.s.x{grid-template-columns:minmax(0,1fr) 44px}.s.x>input,.s.x>.two,.s.x>select,.s.x>button.k{grid-column:1/-1;margin-bottom:10px}.s.x>.v{grid-column:1/-1;text-align:left;margin:-6px 0 8px}
 header b{margin-right:8px;font-size:15px}header .st{font-size:13px}}

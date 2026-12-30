@@ -125,6 +125,19 @@ def restart():
     os.rename(away, b.films); b.wait("диск вернулся — докачано", lambda d: d.get("state") == "done", 70); ok("всё цело", all(whole(x["path"], x["id"] - 1) for x in b.one()["files"])); b.s.stop()
 
 
+def unplugged():
+    """Диск отключён, на его месте пустая папка: ничего не заводим, «Убрать» не врёт."""
+    b = Box(new("unplugged"), "seed_ratio = no\nmax = 24 Mbit"); b.add(files=[1]); b.wait("качается", lambda d: d.get("have", 0) > 3 << 20)
+    b.post(action="pause", hash=H); time.sleep(1.5); was = b.files(); b.s.stop(); away = b.films + "-off"; os.rename(b.films, away); os.mkdir(b.films); b.up()
+    r = b.post(action="remove", hash=H); ok("«Убрать» — отказ, раздача в списке", r[0] == 409 and json.loads(r[1])["lost"] is True and len(b.get()["list"]) == 1, r)
+    r = b.post(action="files", hash=H, files=[2]); ok("другой файл — отказ", r[0] == 409 and "диск не подключён" in r[1], r)
+    giver(b, 0); r = add(b, 0); until(b, "следующая раздача ждёт диск", lambda d: d[0]["now"] == "blocked" and d[0]["why"] == "no_folder", 5); b.post(action="resume", hash=H); time.sleep(3)
+    ok("в пустой папке ничего не заведено", os.listdir(b.films) == [], b.files()); os.rmdir(b.films); os.rename(away, b.films); ok("начатое цело", b.files() == was, b.files())
+    b.conf("seed_ratio = no"); until(b, "диск вернулся — следующая скачана", lambda d: d[0]["state"] == "done", 90); b.wait("и первая", lambda d: d.get("state") == "done", 60); ok("цела", whole(b.one()["files"][0]["path"], 0))
+    os.rename(b.films, away); r = b.post(action="remove", hash=H, erase=True); ok("стереть готовое без диска — отказ", r[0] == 409, r); r = b.post(action="remove", hash=H, forget=True); ok("убрать только из списка", r[0] == 200 and [d["hash"] for d in b.get()["list"]] == [HASHES[0]], r)
+    os.rename(away, b.films); ok("файл остался", any("big film" in x for x in b.files()), b.files()); b.s.stop()
+
+
 def full():
     if not SMALL: return print("пропуск: маленький диск не назван")
     films = SMALL + "/films"; os.makedirs(films); b = Box(films, "free = no\nseed_ratio = no", "max = 40 Mbit"); st = os.statvfs(SMALL); room = st.f_bavail * st.f_frsize
@@ -240,7 +253,7 @@ class Track(C.Track):
 
 C.Track = Track
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", C.TRACK_PORT), Track).serve_forever, daemon=True).start()
-for f in [f for f in (refusals, choose, aliens, restart, full, give, line, swap, seeds) if f.__name__ in sys.argv[3:] or not sys.argv[3:]]:
+for f in [f for f in (refusals, choose, aliens, restart, unplugged, full, give, line, swap, seeds) if f.__name__ in sys.argv[3:] or not sys.argv[3:]]:
     print(f"— {f.__name__}: {(f.__doc__ or '').strip().splitlines()[0] if f.__doc__ else ''}", flush=True)
     try: f()
     except Exception as e: ok(f.__name__, False, repr(e))

@@ -87,8 +87,11 @@ impl Config {
             } else if line.is_some() && k.name == "trackers.extra" {
                 ("file", read_old.map_or(String::new(), |v| k.show(&v))) // вместе с добавленными приложением
             } else if let Some(l) = line {
-                // Как написано в файле, если действует именно это: кэш в памяти бывает урезан.
-                let same = !matches!(l.val, Val::Num(_)) || read_old.as_ref().is_none_or(|v| k.show(v) == k.show(&l.val));
+                // Как написано в файле, если действует именно это: кэш в памяти бывает урезан. Сверяем поля TorrServer:
+                // они целые, и сами значения расходятся уже на 0.3%.
+                let mut own = Old::new();
+                k.write_old(&l.val, &mut own);
+                let same = !matches!(l.val, Val::Num(_)) || own.iter().all(|(f, v)| file.get(f) == Some(v));
                 let plain = matches!(kind, "bool" | "choice");
                 (
                     "file",

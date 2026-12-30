@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# `full` — TorrServer Boost, `mini` — Boost Mini: сервер, веб-страница и пароль (`./build.sh mini`).
+# `full` — TorrBoost, `mini` — TorrBoost Mini: сервер, веб-страница и пароль (`./build.sh mini`).
 [features]
 default = ["full"]
 full = ["ts-modules/default"]

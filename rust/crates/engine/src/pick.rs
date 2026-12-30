@@ -63,6 +63,8 @@ pub struct Pick {
     pub far_left: usize,
     /// Просмотру сейчас ничего не нужно: можно качать и `later`.
     pub idle: bool,
+    /// Запас у плееров большой: первые `lead` отрезков качаем раньше окна.
+    pub early: bool,
     /// (кусок, адрес): не просить, пока спор о том, кто портит, не решён.
     pub avoid: HashSet<(u32, IpAddr)>,
     /// Кусок целиком поручен одному адресу: остальных, и пришедших позже, о нём не просим.
@@ -93,6 +95,7 @@ impl Pick {
             lead: 0,
             far_left: usize::MAX,
             idle: false,
+            early: false,
             avoid: HashSet::new(),
             only: HashMap::new(),
             blocks: piece_len.div_ceil(BLOCK),
@@ -142,6 +145,11 @@ impl Pick {
     /// Скачиваем в файлы, и сейчас это можно.
     pub fn loading(&self) -> bool {
         self.idle && !self.later.is_empty()
+    }
+
+    /// Кусок нужен просмотру, а не скачиванию в файлы.
+    fn leads(&self, p: usize) -> bool {
+        self.later[..self.lead].iter().any(|r| (r.0..r.1).contains(&p))
     }
 
     /// Недокачанные куски, которые скачиваем в файлы.
@@ -259,6 +267,15 @@ impl Pick {
             }
         }
         self.settle();
+        for i in 0..if self.early && self.loading() && self.lead > 0 { self.far.len() } else { 0 } {
+            let p = self.far[i];
+            if q.len() - was >= w.n || !self.leads(p) {
+                break; // отрезки `lead` стоят в списке первыми
+            }
+            if bit(w.have, p) && self.missing(p) {
+                self.take_from(p, w.ip, w.n - (q.len() - was), w.now, true, q);
+            }
+        }
         for i in 0..self.near.len() {
             let p = self.near[i];
             if q.len() - was >= w.n {
@@ -276,7 +293,7 @@ impl Pick {
                     break;
                 }
                 if bit(w.have, p) && self.missing(p) {
-                    let (free, had) = (self.later[..self.lead].iter().any(|r| (r.0..r.1).contains(&p)), q.len());
+                    let (free, had) = (self.leads(p), q.len());
                     let n = (w.n - (had - was)).min(if free { usize::MAX } else { self.far_left });
                     self.take_from(p, w.ip, n, w.now, again, q);
                     if !free {
@@ -467,5 +484,28 @@ impl Open {
         self.at[b] = ms as u32;
         self.cnt[b] = self.cnt[b].saturating_add(1);
         self.check = self.check.min(ms + repeat);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// При большом запасе начало следующей серии идёт раньше окна, иначе — после него, а скачивание в файлы — всегда после.
+    #[test]
+    fn next_episode_goes_first_when_there_is_plenty() {
+        let ip = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let order = |idle, early| {
+            let mut k = Pick::new(8, BLOCK, 8 * BLOCK as u64);
+            k.set_windows(vec![Window { begin: 0, at: 0, end: 2 }]);
+            k.set_later(vec![(5, 6), (7, 8), (3, 4)], 2, 8);
+            (k.idle, k.early) = (idle, early);
+            let mut q = VecDeque::new();
+            k.take(Want { have: &[!0], ip, n: 9, now: 0 }, &[], &mut q);
+            q.iter().map(|r| r.piece).collect::<Vec<_>>()
+        };
+        assert_eq!(order(true, true), [5, 7, 0, 1, 2, 3]);
+        assert_eq!(order(true, false), [0, 1, 2, 5, 7, 3]);
+        assert_eq!(order(false, true), [0, 1, 2]);
     }
 }

@@ -166,7 +166,9 @@ impl Stock {
 struct Next {
     /// Для какого фильма и размера посчитано.
     of: Option<((u64, u64), u64)>,
-    /// Куски: от первого до следующего за последним.
+    /// Начало и конец серии целиком. Куски: от первого до следующего за последним.
+    ends: [(usize, usize); 2],
+    /// Что из этого помещается в кэш.
     parts: Vec<(usize, usize)>,
     /// Место под них в кэше есть: не вытесняем.
     fits: bool,
@@ -178,6 +180,15 @@ impl Next {
     fn has(&self, p: usize) -> bool {
         self.fits && self.parts.iter().any(|r| (r.0..r.1).contains(&p))
     }
+}
+
+/// Что из начала `head` и конца `tail` серии влезает в `room` кусков: сначала начало подряд, потом конец с самого края.
+/// Готовые куски, о которых говорит `free`, места не занимают.
+fn part(head: (usize, usize), tail: (usize, usize), mut room: usize, free: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+    let mut fits = |p: &usize| free(*p) || room.checked_sub(1).map(|n| room = n).is_some();
+    let begin = (head.0..head.1).take_while(&mut fits).count();
+    let end = (tail.0..tail.1).rev().take_while(&mut fits).count();
+    vec![(head.0, head.0 + begin), (tail.1 - end, tail.1)]
 }
 
 /// Конец файла, который плеер читает при старте: там бывает оглавление.
@@ -512,32 +523,38 @@ impl Swarm {
     }
 
     /// Какие куски следующей серии держать наготове; `base` — доля кэша у того, кто смотрит. Возвращает, сколько места им
-    /// отвести: не больше восьмой части доли, иначе не начинаем.
+    /// отвести: не больше восьмой части доли. Не помещается всё — берём, сколько влезет.
     pub fn see_next(&mut self, base: u64, size: u64) -> Option<u64> {
         let of = self.film.as_ref().filter(|_| size > 0).map(|f| (f.file, size));
         let (sh, new) = (self.cx.sh.clone(), of != self.next.of);
-        let held = self.next.fits;
         if new {
             self.touch_next();
             let file = of.and_then(|(file, _)| crate::torrent::next_episode(&sh.files, file));
-            let parts = file.map_or(vec![], |(off, len)| {
+            let both = file.map_or([(0, 0); 2], |(off, len)| {
                 let pieces = |lo: u64, hi: u64| ((lo / sh.piece_len) as usize, hi.div_ceil(sh.piece_len) as usize);
                 let ends = if size > TAIL { TAIL } else { 0 };
                 let head = pieces(off, off + len.min(size - ends));
                 let tail = pieces(off + len - len.min(ends), off + len);
-                vec![head, (tail.0.max(head.1), tail.1)]
+                [head, if ends > 0 { (tail.0.max(head.1), tail.1) } else { (head.1, head.1) }]
             });
-            self.next = Next { of, parts, ..Next::default() };
+            self.next = Next { of, ends: both, ..Next::default() };
         }
         // Что уже лежит в скачанных файлах, места в кэше не просит.
-        let need = self.next.parts.iter().flat_map(|r| r.0..r.1).filter(|p| !self.filed[*p]).count() as u64 * sh.piece_len;
+        let size = |v: &[(usize, usize)]| v.iter().flat_map(|r| r.0..r.1).filter(|p| !self.filed[*p]).count() as u64 * sh.piece_len;
+        let [head, tail] = self.next.ends;
+        let parts = part(head, tail, (base / 8 / sh.piece_len) as usize, |p| self.filed[p]);
+        let (mut need, want) = (size(&self.next.parts), size(&parts));
         // Второе соединение плеера делит кэш пополам: начатое из-за этого не бросаем.
-        self.next.fits = need > 0 && need <= base / if held && !new { 4 } else { 8 };
-        if held && !new && !self.next.fits {
+        let other = !new && (want > need || need > base / 4);
+        if other {
             self.touch_next();
         }
+        if new || other {
+            (self.next.parts, need) = (parts, want);
+        }
+        self.next.fits = need > 0;
         let lacks = self.next.fits && self.next.parts.iter().flat_map(|r| r.0..r.1).any(|p| !matches!(self.cx.pick.pieces[p], Piece::Done));
-        if new || lacks != self.next.lacks {
+        if new || other || lacks != self.next.lacks {
             self.next.lacks = lacks;
             self.plan();
         }
@@ -712,6 +729,12 @@ impl Swarm {
             Some(f) => !f.waiting && (f.bitrate.is_some_and(|b| f.ahead as f64 >= secs * b) || !self.hungry()),
             None => self.places.is_empty(),
         }
+    }
+
+    /// Впереди плеера скачано не меньше `secs` секунд фильма; раздачу не смотрят — тоже да. Набранный маленький кэш
+    /// здесь не в счёт: из него брать нечего.
+    pub fn rich(&self, secs: f64) -> bool {
+        self.film.as_ref().is_none_or(|f| f.bitrate.is_some_and(|b| f.ahead as f64 >= secs * b))
     }
 
     fn tell_have(&mut self, p: usize) {
@@ -1928,6 +1951,16 @@ pub fn erase(dirs: Vec<std::path::PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_episode_takes_what_fits() {
+        let is = |room, ready: &[usize]| part((10, 13), (20, 22), room, |p| ready.contains(&p));
+        assert_eq!(is(9, &[]), [(10, 13), (20, 22)]);
+        assert_eq!(is(4, &[]), [(10, 13), (21, 22)], "конец — с самого края");
+        assert_eq!(is(2, &[]), [(10, 12), (22, 22)]);
+        assert_eq!(is(0, &[]), [(10, 10), (22, 22)]);
+        assert_eq!(is(2, &[10, 21]), [(10, 13), (21, 22)], "скачанное в файлы места не просит");
+    }
 
     #[test]
     fn ten_seconds_back_stay_in_a_small_cache() {

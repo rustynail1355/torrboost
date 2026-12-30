@@ -1,4 +1,4 @@
-# Образы сервера: полный (часть full, ./build.sh docker) и Boost Mini (часть mini, ./build.sh mini). Программы под оба процессора сборка кладёт в out/.
+# Образы сервера: полный (часть full, ./build.sh docker) и TorrBoost Mini (часть mini, ./build.sh mini). Программы под оба процессора сборка кладёт в out/.
 # Основа — busybox: программе система не нужна (сертификаты внутри неё), а /bin/sh, date и wget
 # нужны скрипту запуска, проверке здоровья и тем, кто запускает контейнер своей командой.
 FROM --platform=$BUILDPLATFORM busybox:1.37-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d AS dirs
@@ -26,7 +26,7 @@ CMD ["/docker-entrypoint.sh"]
 FROM base AS mini
 ARG TARGETARCH
 # GPL-2.0-only — BusyBox из основы.
-LABEL org.opencontainers.image.title="TorrServer Boost Mini" \
+LABEL org.opencontainers.image.title="TorrBoost Mini" \
       org.opencontainers.image.licenses="GPL-3.0-only AND GPL-2.0-only AND BSD-2-Clause"
 COPY --chmod=0644 out/torrserver-mini.conf /usr/share/torrserver/torrserver.conf.example
 COPY --chmod=0755 out/torrserver-mini-linux-$TARGETARCH /usr/bin/torrserver
@@ -36,7 +36,7 @@ COPY --chmod=0644 out/ffmpeg/licenses/COPYING.GPLv2 /usr/share/licenses/torrserv
 FROM base AS full
 ARG TARGETARCH
 # GPL-2.0-only — BusyBox из основы, GPL-2.0-or-later — ffmpeg, LGPL — ffprobe.
-LABEL org.opencontainers.image.title="TorrServer Boost" \
+LABEL org.opencontainers.image.title="TorrBoost" \
       org.opencontainers.image.licenses="GPL-3.0-only AND GPL-2.0-only AND GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause"
 COPY --from=dirs --chmod=0755 /lic/ /usr/share/licenses/
 COPY --chmod=0644 torrserver.conf.example /usr/share/torrserver/

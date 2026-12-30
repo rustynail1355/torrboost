@@ -96,7 +96,7 @@ function dlset(d){var k=function(x){return x?JSON.stringify([x.path,x.list.map(f
 if(S.page)return dlpaint();if(o!==k(d)&&!S.set)return draw();[].forEach.call(document.querySelectorAll('[data-dl]'),function(e){var r=dlof(e.getAttribute('data-dl'));if(r)put(e,dlword(r))})}
 /* действия идут по одному, o бывает и функцией: набор файлов считаем, когда ответ на прошлое действие уже есть */
 function dlfail(e){if(e.data&&e.data.exists)msg(fill(L.dlexists,{file:e.data.exists}),true);else fail(e)}
-function dldo(a,o){S.sure='';var run=function(){var q=typeof o==='function'?o():o;if(!q)return;q.action=a;return api('/downloads',q).then(function(d){DLN++;dlset(d);return d},function(e){DLN++;var x=$('#dld');if(x)x._h='';return dlload().then(function(){var r=dlof(q.hash),s=function(l){return l.slice().sort().join()};if(q.was&&r&&e.status===409&&s(dlids(r))!==s(q.was))msg(L.dlchanged,true);else dlfail(e)})}).then(function(d){S.page?dlpaint():draw();return d})};
+function dldo(a,o){S.sure='';var run=function(){var q=typeof o==='function'?o():o;if(!q)return;q.action=a;return api('/downloads',q).then(function(d){DLN++;dlset(d);return d},function(e){DLN++;var x=$('#dld');if(x)x._h='';return dlload().then(function(){var r=dlof(q.hash),s=function(l){return l.slice().sort().join()};if(q.was&&r&&e.status===409&&s(dlids(r))!==s(q.was))msg(L.dlchanged,true);else if(e.data&&e.data.lost)S.sure='dllost:'+q.hash;else dlfail(e)})}).then(function(d){S.page?dlpaint():draw();return d})};
 return a==='add'?run():DLQ=DLQ.then(run)}
 function tested(h){var r=S.test[h];return S.sure==='test'?'<div class="box"><p>'+L.testh+'</p>'+b('test',L.go,'p')+' '+b('notest',L.cancel)+'</div>':r?'<p class="h" role="status">'+(r===1?L.testing:L.avg+' '+rate(r.average)+', '+L.best+' '+rate(r.best)+', '+L.tpeers+' '+r.peers+'.')+'</p>':''}
 function detail(t){var all=files(t),pl=all.filter(playable),l=S.allf||!pl.length?all:pl,ss=[],s;
@@ -119,8 +119,10 @@ function items(){return (S.conf||{}).items||[]}
 function byKey(k){return items().filter(function(i){return i.key===k})[0]}
 function put1(k,v){var it=byKey(k);if(chosen(it)||usual(it)===it.default?v===it.value:v===usual(it))delete S.edit[k];else S.edit[k]=v;delete S.bad[k];S.ask=null}
 /* 50% предзагрузки в файле — свой выбор, обычная действует, пока строки нет: сброс шлёт пустое */
-function usual(it){return it.key==='cache.preload'?'':it.default}
-function chosen(it){return it.value!==it.default||it.key==='cache.preload'&&it.source!=='default'}
+/* У этих строк «не задано» и то же число, вписанное руками, — разное. */
+var OWN={'cache.preload':1,'cache.next_episode':1};
+function usual(it){return OWN[it.key]?'':it.default}
+function chosen(it){return it.value!==it.default||OWN[it.key]&&it.source!=='default'}
 function far(it){var e=S.edit[it.key];return e===undefined?chosen(it):e!==usual(it)}
 function said(it,v){return v===it.value&&chosen(it)?val(v):v||usual(it)===it.default?val(v||it.default):L.def.toLowerCase()}
 function odd(it){return it.edit&&!KEEP[it.key]&&far(it)}
@@ -131,15 +133,37 @@ function val(v){return v===''||v==null?L.unset:show(v).replace(/\n/g,'; ')}
 function was(n,a,z){return '<li>'+esc(n)+': '+esc(a)+' → <b>'+esc(z)+'</b></li>'}
 function boots(){return items().filter(function(i){return i.waiting})}
 function show(v){return L.o[v]?L.o[v]+' ('+v+')':v==='yes'?L.yes:v==='no'?L.no:v===''?L.unset:v}
-function item(it){var t=text(it.key),k=it.key,p=k.split('.'),e=S.edit[k],v=e===undefined?it.value:e,bad=S.bad[k],a=' data-o="'+esc(k)+'" id="o-'+esc(k.replace(/[^a-z0-9]/gi,'-'))+'" aria-label="'+esc(t[0])+'"',c;
+/* предзагрузка: число и выбор «МБ или %». Другую запись (формулу) показываем как есть, обычным полем */
+var PRE='cache.preload';
+function prebytes(v){var m=/^(\d+(?:\.\d+)?) *([KMGT\u041a\u041c\u0413\u0422])[B\u0411]$/i.exec(v||'');return m?m[1]*Math.pow(1024,'KMGT\u041a\u041c\u0413\u0422'.indexOf(m[2].toUpperCase())%4+1):null}
+function prepart(v){var m=/^(\d+(?:\.\d+)?) *%$/.exec(v),n=prebytes(v);return m?{n:+m[1],u:'%'}:n!==null?{n:+(n/1048576).toFixed(2),u:'MB'}:v?null:{n:'',u:S.preu||'MB'}}
+function preput(n,u){return n+(u==='%'?'%':' MB')}
+function preval(){var it=byKey(PRE),e=S.edit[PRE];return e!==undefined?e:chosen(it)?it.value:''}
+function precache(){var e=S.edit['cache.size'];return prebytes(e||(byKey('cache.size')||{}).value)}
+/* набранное и ещё не сохранённое число при смене единицы остаётся числом, сохранённое пересчитывается */
+function preswap(u){var v=preval(),p=prepart(v),c=precache(),n=v,o=S.preb;if(p&&p.n!==''&&p.u!==u){
+if(S.edit[PRE]!==undefined&&S.pret===v&&(u!=='%'||p.n<=100))S.pret=n=preput(p.n,u);
+else if(o&&o[1]===v&&o[2]===c)n=o[0];
+else if(!p.n)n=preput(0,u);
+else if(!c){msg(L.precalc,true);return draw()}
+else n=u==='%'?preput(Math.min(100,Math.max(.01,+(p.n*1048576/c*100).toFixed(2))),u):preput(Math.max(1,Math.round(p.n/100*c/1048576)),u);
+S.preb=[v,n,c];put1(PRE,n)}S.preu=u;draw()}
+/* выбор единицы открывают мышью или пальцем: перерисовка в этот миг закрыла бы список */
+var PREO=false;
+document.addEventListener('mousedown',function(e){PREO=e.target.id==='preu'},true);
+document.addEventListener('keydown',function(){PREO=false},true);
+function prefield(p,a,bad){return '<span class="two"><input'+a+' class="'+(bad?'bad':'')+'" value="'+p.n+'" placeholder="'+L.preusual+'" inputmode="decimal" autocomplete="off"><select id="preu" aria-label="'+L.preunit+'">'+opts([['MB',L.units[2]],['%','%']],p.u)+'</select></span>'}
+function prenote(){var p=prepart(preval()),c=precache();return !p||!p.n||!c?'':p.u==='%'?p.n>100?'':'≈ '+size(c*p.n/100):p.n*1048576>c?L.precap:''}
+function item(it){var t=text(it.key),k=it.key,p=k.split('.'),e=S.edit[k],v=e===undefined?it.value:e,bad=S.bad[k],pre=k===PRE&&prepart(preval()),usl=k===PRE?L.preusual:val(it.default),a=' data-o="'+esc(k)+'" id="o-'+esc(k.replace(/[^a-z0-9]/gi,'-'))+'" aria-label="'+esc(t[0])+'"',c;
 if(!it.edit)c='<span class="v">'+esc(show(it.value))+'</span>';
 else if(it.type==='bool')c='<input type="checkbox"'+a+(v==='yes'?' checked':'')+'>';
 else if(it.type==='choice')c='<select'+a+'>'+opts(it.options.map(function(o){return [o,show(o)]}),v)+'</select>';
 else if(it.type==='lines')c='<textarea'+a+' rows="'+Math.max(2,v.split('\n').length)+'" class="'+(bad?'bad':'')+'" placeholder="'+L.unset+'" autocapitalize="off" spellcheck="false">'+esc(v)+'</textarea>';
+else if(pre)c=prefield(pre,a,bad);
 else c='<input'+a+' class="'+(bad?'bad':'')+'" value="'+esc(v)+'" placeholder="'+(usual(it)===it.default?L.unset:esc(it.default))+'" autocapitalize="off" autocomplete="off">';
-return '<div class="s'+(it.type==='bool'&&it.edit?'':' x')+'"><div>'+esc(t[0])+(it.source==='flag'?'<em>'+L.fromflag+'</em>':it.source==='app'?'<em>'+L.fromapp+'</em>':'')+(it.waiting?'<em>'+L.boot+'</em>':'')+'</div>'+hb(k)+c+(bad?'<p class="h err">'+esc(bad.indexOf(L.mistake)===0||bad.indexOf(LANG.en.mistake)===0?bad+'.':L.badval+(it.default?' '+L.eg+' '+it.default+'.':'')+' '+bad[0].toUpperCase()+bad.slice(1)+'.')+'</p>':'')+
-(it.edit&&far(it)?b('def:'+k,L.back+': '+esc(val(it.default)),'z'):'')+
-ht(k,t[1]+' '+(it.source==='flag'?L.flagh+' ':it.source==='app'?L.apph+' ':'')+(it.edit&&it.apply==='restart'?L.booth+' ':'')+L.def+': '+val(it.default)+'. '+L.infile+': '+(k==='speed.vars'?'[vars]':k==='speed.rules'?'[speed] until, then':'['+p[0]+'] '+p.slice(1).join('.')))+'</div>'}
+return '<div class="s'+(it.type==='bool'&&it.edit?'':' x')+'"><div>'+esc(t[0])+(it.source==='flag'?'<em>'+L.fromflag+'</em>':it.source==='app'?'<em>'+L.fromapp+'</em>':'')+(it.waiting?'<em>'+L.boot+'</em>':'')+(k===PRE&&prenote()?'<em>'+esc(prenote())+'</em>':'')+'</div>'+hb(k)+c+(bad?'<p class="h err">'+esc(bad.indexOf(L.mistake)===0||bad.indexOf(LANG.en.mistake)===0?bad+'.':L.badval+(it.default?' '+L.eg+' '+it.default+'.':'')+' '+bad[0].toUpperCase()+bad.slice(1)+'.')+'</p>':'')+
+(it.edit&&far(it)?b('def:'+k,L.back+': '+esc(usl),'z'):'')+
+ht(k,t[1]+' '+(it.source==='flag'?L.flagh+' ':it.source==='app'?L.apph+' ':'')+(it.edit&&it.apply==='restart'?L.booth+' ':'')+L.def+': '+usl+'. '+L.infile+': '+(k==='speed.vars'?'[vars]':k==='speed.rules'?'[speed] until, then':'['+p[0]+'] '+p.slice(1).join('.')))+'</div>'}
 function mrow(m){var t=L.m[m.id]||[m.title||m.id,''],k='m.'+m.id,tag=m.state==='failed'||m.state==='unavailable'?'<em class="d">'+L[m.state]+'</em>':m.restart_required?'<em>'+L.boot+'</em>':m.source==='flag'?'<em>'+L.fromflag+'</em>':m.source==='app'?'<em>'+L.fromapp+'</em>':'';
 return '<div class="s"><div>'+esc(t[0])+tag+'</div>'+hb(k)+'<input type="checkbox" id="m-'+esc(m.id)+'" data-m="'+esc(m.id)+'" aria-label="'+esc(t[0])+'"'+(m.enabled?' checked':'')+(m.source==='flag'||m.state==='unavailable'||S.busy===k?' disabled':'')+'>'+(m.error?'<p class="h err">'+esc(m.error)+'</p>':'')+(S.sure==='web'&&m.id==='web'?'<p class="h err">'+L.webask+' '+b('weboff',L.turnoff,'d')+'</p>':'')+
 ht(k,t[1]+' '+(m.source==='flag'?L.flagh+' ':'')+L.infile+': [modules] '+m.id)+'</div>'+
@@ -185,13 +209,13 @@ pr('dark',L.theme,L.local,'<select id="dark" aria-label="'+L.theme+'">'+opts([['
 pr('posters',L.posters,L.postersh+' '+L.local,'<input type="checkbox" id="posters" aria-label="'+L.posters+'"'+(LS.posters?' checked':'')+'>')+
 pr('player',L.player,L.playerh+' '+L.local,'<select id="pl" aria-label="'+L.player+'">'+opts([['',L.no]].concat(Object.keys(PLAYERS).map(function(k){return [k,k==='android'?L.app:PLAYERS[k]]})),LS.player)+'</select>',1),q||S.grp.page);
 h+=sec('check',L.checkt,!q||hit(L.checkt,L.check)?'<div class="s x"><div>'+L.checkt+'</div>'+hb('p.check')+b('check',L.check,'k')+ht('p.check',L.checkh)+'</div>'+checks():'',q||S.grp.check||S.chk);
-h+=sec('update',L.updt,!q||hit(L.updt,L.updcheck)?'<div class="s x"><div>TorrServer Boost '+esc((S.upd||{}).version||S.ver)+'</div>'+hb('p.upd')+b('upd',L.updcheck,'k',S.busy==='restart'?' disabled':'')+ht('p.upd',L.updh)+'</div>'+updbox():'',q||S.grp.update||S.upd);
+h+=sec('update',L.updt,!q||hit(L.updt,L.updcheck)?'<div class="s x"><div>TorrBoost '+esc((S.upd||{}).version||S.ver)+'</div>'+hb('p.upd')+b('upd',L.updcheck,'k',S.busy==='restart'?' disabled':'')+ht('p.upd',L.updh)+'</div>'+updbox():'',q||S.grp.update||S.upd);
 h+=sec('test',L.speedt,!q||hit(L.speedt,L.net)?'<div class="s x"><div>'+L.net+(S.net?'<em>'+S.net+'</em>':'')+'</div>'+hb('p.net')+b('net',L.test,'k')+ht('p.net',L.neth)+'</div>':'',q||S.grp.test);
 h+=sec('danger',L.danger,!q||hit(L.stop,L.wipe,L.danger,L.reset)?'<div class="s x"><div>'+L.reset+'</div>'+hb('p.reset')+b('reset:all',L.reset,'k')+ht('p.reset',L.reseth+' '+L.kept)+'</div><div class="s x"><div>'+L.wipe+'</div>'+hb('p.wipe')+b('wipe',S.sure==='wipe'?L.sure:L.wipe,'d k')+ht('p.wipe',L.wipeh)+'</div><div class="s x"><div>'+L.stop+'</div>'+hb('p.stop')+b('stop',S.sure==='stop'?L.sure:L.stop,'d k')+ht('p.stop',L.stoph)+'</div>':'',q||S.grp.danger);
 return h||'<p class="h">'+L.none+'</p>'}
 function settings(){var c=S.conf||{},p=c.problems||[],w=boots(),u=c.undo||[];return '<div class="row"><input id="q" type="search" class="g" value="'+esc(S.q)+'" placeholder="'+L.filters+'" aria-label="'+L.filters+'"><label class="row dim"><input type="checkbox" id="hints"'+(S.hints?' checked':'')+'>'+L.hints+'</label></div>'+(p.length?'<div class="h err">'+L.problems+'<br>'+p.map(esc).join('<br>')+'</div>':'')+(c.read_only?'<p class="h">'+L.ro+'</p>':'')+
 (w.length||c.engine_waiting?'<div class="box"><p>'+(w.length?L.needboot+' '+esc(w.map(function(i){return text(i.key)[0]}).join(', '))+'.':L.engwait)+(c.can_restart?'':' '+L.bootself)+'</p>'+(c.can_restart?b('restart',S.sure==='restart'?L.bootsure:L.restart,'p'):'')+'</div>':'')+
-(u.length&&!c.read_only?S.sure==='revert'?'<div class="box"><p>'+L.reverth+'</p><ul>'+u.map(function(x){var s=x.key.split('.')[0];return was(L.s[x.key]?text(x.key)[0]:s==='modules'?(L.m[x.key.slice(8)]||[x.key])[0]:x.key,x.now||x.then?val(x.now||L.def):'…',x.now||x.then?val(x.then||L.def):'…')}).join('')+'</ul>'+b('revert',L.revertyes,'p')+' '+b('norevert',L.cancel)+'</div>':'<div class="row">'+b('revert',L.revert)+'</div>':'')+'<div id="out">'+groups()+'</div>'+(S.ver?'<p class="h">TorrServer Boost '+esc(S.ver)+'</p>':'')}
+(u.length&&!c.read_only?S.sure==='revert'?'<div class="box"><p>'+L.reverth+'</p><ul>'+u.map(function(x){var s=x.key.split('.')[0];return was(L.s[x.key]?text(x.key)[0]:s==='modules'?(L.m[x.key.slice(8)]||[x.key])[0]:x.key,x.now||x.then?val(x.now||L.def):'…',x.now||x.then?val(x.then||L.def):'…')}).join('')+'</ul>'+b('revert',L.revertyes,'p')+' '+b('norevert',L.cancel)+'</div>':'<div class="row">'+b('revert',L.revert)+'</div>':'')+'<div id="out">'+groups()+'</div>'+(S.ver?'<p class="h">TorrBoost '+esc(S.ver)+'</p>':'')}
 
 /* инструкции: тот же текст, что на GitHub и в /manual.md. Глава — «##», показываем по одной; якоря, как на GitHub */
 var MAN={};
@@ -228,7 +252,7 @@ function draw(){var e=document.activeElement,raw=e&&/^(text|password|number|text
 try{from=e.selectionStart}catch(x){}
 document.documentElement.lang=LS.lang;document.documentElement.className=LS.theme==='dark'||LS.theme==='auto'&&SYS&&SYS.matches?'dark':'';
 var ls=$('.ls')&&$('.ls').scrollTop,nf=$('.nf')&&$('.nf').scrollTop;
-var html='<div class="w'+(S.page?' dlp':'')+(S.set||S.open||S.man?' sel':'')+'"><header>'+b('back','‹ '+(S.page?L.dlt:S.man?L.man:L.torrents),'bk')+'<b>TorrServer Boost</b>'+[['home',L.torrents,!S.set&&!S.page&&S.man===null],['dlpage',L.dlt,S.page],['set',L.settings,S.set],['man',L.man,S.man!==null]].map(function(t){return b(t[0],t[1],'tab',t[2]?' aria-current="page"':'')}).join('')+'<span class="st" id="st"></span></header>'+offer()+(S.page?dlpage()+'</div>':'<div class="cols"><div class="l">'+(S.man!==null?toc():addForm()+filterBar()+'<div id="rows">'+rows()+'</div>')+'</div><div class="c">'+(S.set?settings():S.man!==null?chapter():t?detail(t):'<p class="dim">'+(S.open&&!S.list?L.loading:L.empty)+'</p>')+'</div></div></div>');DR=true;try{app.innerHTML=html}finally{DR=false}if(S.page){dlpaint();if(ls)$('.ls').scrollTop=ls;if(nf&&$('.nf'))$('.nf').scrollTop=nf}
+var html='<div class="w'+(S.page?' dlp':'')+(S.set||S.open||S.man?' sel':'')+'"><header>'+b('back','‹ '+(S.page?L.dlt:S.man?L.man:L.torrents),'bk')+'<b>TorrBoost</b>'+[['home',L.torrents,!S.set&&!S.page&&S.man===null],['dlpage',L.dlt,S.page],['set',L.settings,S.set],['man',L.man,S.man!==null]].map(function(t){return b(t[0],t[1],'tab',t[2]?' aria-current="page"':'')}).join('')+'<span class="st" id="st"></span></header>'+offer()+(S.page?dlpage()+'</div>':'<div class="cols"><div class="l">'+(S.man!==null?toc():addForm()+filterBar()+'<div id="rows">'+rows()+'</div>')+'</div><div class="c">'+(S.set?settings():S.man!==null?chapter():t?detail(t):'<p class="dim">'+(S.open&&!S.list?L.loading:L.empty)+'</p>')+'</div></div></div>');DR=true;try{app.innerHTML=html}finally{DR=false}if(S.page){dlpaint();if(ls)$('.ls').scrollTop=ls;if(nf&&$('.nf'))$('.nf').scrollTop=nf}
 if(lk)$('#link').value=lk;if(nm&&$('#name')){$('#name').value=nm[0];$('#poster').value=nm[1];$('#tcat').value=nm[2]}
 pks('a');pks('r');
 if(lt)$('.l').scrollTop=lt;
@@ -470,7 +494,7 @@ function ask(k){if(S.sure===k){S.sure='';return true}S.sure=k;draw();return fals
 var ACT={
 dlall:function(){if(!S.dl.path){S.q='download';msg(L.dlset);return go('settings')}dldo('add',{hash:S.open})},dlone:function(id){dldo('add',{hash:S.open,files:[+id]})},
 dlpause:function(h){dldo('pause',{hash:h})},dlresume:function(h){dldo('resume',{hash:h})},dlcheck:function(h){dldo('check',{hash:h})},
-dldel:function(h){S.sure='dldel:'+h;S.page?dlpaint():draw()},dlrem:function(k){k=k.split(':');dldo('remove',{hash:k[0],erase:k[1]==='1'})},
+dldel:function(h){S.sure='dldel:'+h;S.page?dlpaint():draw()},dlrem:function(k){k=k.split(':');dldo('remove',{hash:k[0],erase:k[1]==='1'})},dlforget:function(h){dldo('remove',{hash:h,forget:true})},
 tztest:function(k){var f=S.tzf,r=S.tzr;if(k==='new'&&!tzok())return;r[k]=L.tzwait;draw();api('/torznab/test',k==='new'?{host:f.h.trim(),key:f.k.trim()}:{index:+k}).then(function(d){r[k]=d.success?L.tzgood:L.tzfail+' '+d.error},function(e){delete r[k];fail(e)}).then(draw)},
 tzdel:function(k){if(S.sure!=='tzdel'+k)S.tzd=S.tz[k];var t=S.tzd;if(ask('tzdel'+k))tzput(function(l){var x=l[k]||{};if(!l[k]&&k>=l.length||x.Host!==t.Host||(x.Name||'')!==(t.Name||''))return;l.splice(k,1);return l})},
 wafsave:function(){var e=S.wafe,me=location.hostname.toLowerCase();if((e.referers||'').toLowerCase().split('\n').some(function(l){l=l.trim().replace(/^https?:\/\//,'').replace(/^\[|\]?(:\d+)?\/?$/g,'').replace(/\.$/,'');return l&&('.'+me).slice(-l.length-1)==='.'+l}))return msg(L.wafself,true);
@@ -527,7 +551,11 @@ if(e.target.id==='ren'){var t=cur();tor('set',{hash:t.hash,title:$('#name').valu
 document.addEventListener('input',function(e){var x=e.target;if(x.id==='q'){S.q=x.value;$('#out').innerHTML=groups()}else if(x.id==='mq'){S.mq=x.value;$('#toc').innerHTML=mrows()}else if(x.id==='fq'){S.fq=x.value;$('#rows').innerHTML=rows();nums()}else if(/^(pu|pp|an|ap)$/.test(x.id)){S[x.id]=x.value;if(x.id==='an')plater('a');if(x.id==='ap')phand('a')}else if(x.id==='link')plater('a');else if(x.id==='name')plater('r');else if(x.id==='poster')phand('r');else if(x.getAttribute('data-z'))S.tzf[x.getAttribute('data-z')]=x.value;else if(x.getAttribute('data-w')){S.wafe[x.getAttribute('data-w')]=x.value;$('#wafrow').hidden=false}});
 document.addEventListener('focusout',function(e){var x=e.target;if(DR||x._raw===undefined)return;var same=x._raw===x.value;x._raw=undefined;if(same)x.dispatchEvent(new Event('change',{bubbles:true}))});
 document.addEventListener('change',function(e){if(DR)return;var x=e.target,o=x.getAttribute('data-o'),m=x.getAttribute('data-m'),ms=x.getAttribute('data-ms'),v;
-if(o){v=x.type==='checkbox'?(x.checked?'yes':'no'):x.value.trim();put1(o,v);return draw()}
+if(x.id==='preu')return preswap(x.value);
+if(o){v=x.type==='checkbox'?(x.checked?'yes':'no'):x.value.trim();
+/* сразу не перерисовываем, если человек уже открывает выбор единицы: список закрылся бы */
+if(o===PRE&&$('#preu')){m=v.replace(',','.');if(/^\d+(\.\d+)?$/.test(m))S.pret=v=preput(m,$('#preu').value);S.preu=$('#preu').value;put1(o,v);return PREO?panel():draw()}
+put1(o,v);return draw()}
 if(m){if(m==='web'&&!x.checked){S.sure='web';return draw()}return mset2(m,x.checked)}
 if(ms){var t=x.getAttribute('data-t'),s={};v=t==='bool'?x.checked:t==='int'?+x.value:t==='list'?x.value.split(',').map(function(q){return q.trim()}).filter(Boolean):x.value;s[x.getAttribute('data-k')]=v;return mset2(ms,undefined,s)}
 if(x.hasAttribute('data-df'))return dlfile(x);if(x.hasAttribute('data-nf')){S.nw.off[+x.getAttribute('data-nf')]=!x.checked;return dlnums()}

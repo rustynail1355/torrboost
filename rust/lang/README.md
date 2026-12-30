@@ -1,4 +1,4 @@
-# How to translate TorrServer Boost
+# How to translate TorrBoost
 
 [Русский](README.ru.md)
 
@@ -32,8 +32,8 @@ You do not have to translate everything. If a line is empty or missing, the Engl
 
 No need to build the program. Put the file into the `lang` folder next to `torrserver.conf`; create the folder if it does not exist. Reload the page and choose the language in Settings, group “This page”. After each edit just reload the page.
 
-A file added this way changes only the web page. The Telegram bot, the Windows icon, the Android app and server errors get the language when it is built into the program.
+A file added this way changes only the web page. The Telegram bot, the Windows icon, the Android app, `--help`, the Linux installer and server errors get the language when it is built into the program.
 
 ## Get it into the program
 
-Send the file as a pull request or attach it to an issue: https://github.com/rustynail1355/torrserver-boost. No code changes are needed. If you build the program yourself, put the file into `rust/lang` and run the usual build: it picks up the language on its own. `./build.sh test` checks that no words in braces are lost.
+Send the file as a pull request or attach it to an issue: https://github.com/rustynail1355/torrboost. No code changes are needed. If you build the program yourself, put the file into `rust/lang` and run the usual build: it picks up the language on its own. `./build.sh test` checks that no words in braces are lost. The Linux installer keeps its own copy of the `[install]` texts, update it with `LANG_FIX=1 cargo test -p ts-lang installer`.

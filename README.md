@@ -1,4 +1,4 @@
-# TorrServer Boost
+# TorrBoost
 
 [Русский](README.ru.md)
 
@@ -13,17 +13,17 @@ Watch torrents right away instead of waiting for the download: the server fetche
 | Where | Server | Start | Seeking | Stalls per run | CPU, cores | Program memory | Cache in memory |
 |---|---|---|---|---|---|---|---|
 | **Mini PC**, live torrents, cache on disk | TorrServer | 12.7 s | 1.6 s | none | 1.05 | 97 MB | — |
-| | **Boost 3.2.0** | **4.8 s** | **1.1 s** | none | **0.29** | **16 MB** | — |
+| | **TorrBoost 3.2.0** | **4.8 s** | **1.1 s** | none | **0.29** | **16 MB** | — |
 | **A quarter of a core**, simulated, 64 MB cache limit | TorrServer | 2.8 s | 5.0 s | 12.0 s | 0.23 | 222 MB | 77 MB |
-| | **Boost Mini 3.2.0** | **1.1 s** | **1.0 s** | **none** | **0.08** | **13 MB** | 61 MB |
+| | **TorrBoost Mini 3.2.0** | **1.1 s** | **1.0 s** | **none** | **0.08** | **13 MB** | 61 MB |
 | **Cores 8 times slower**, simulated, 64 MB cache limit | TorrServer | 3.8 s | 6.9 s | 36.1 s | 0.14 | 201 MB | 52 MB |
-| | **Boost Mini 3.2.0** | **1.1 s** | **1.3 s** | **none** | **0.06** | **14 MB** | 62 MB |
+| | **TorrBoost Mini 3.2.0** | **1.1 s** | **1.3 s** | **none** | **0.06** | **14 MB** | 62 MB |
 | **Android TV box**, ARM, live torrents, 256 MB cache limit | TorrServer | 16.3 s | 1.7 s | 6.3 s | 0.87 | about 390 MB, calculated | up to 256 MB |
-| | **Boost 3.0.0** | **4.6 s** | **1.4 s** | **none** | **0.21** | **about 20 MB, calculated** | up to 256 MB |
+| | **TorrBoost 3.0.0** | **4.6 s** | **1.4 s** | **none** | **0.21** | **about 20 MB, calculated** | up to 256 MB |
 | **Windows 11**, artificial torrent inside the PC, 64 MB cache limit | TorrServer | 3.1 s | 0.9 s | none | 0.06 | 202 MB | 76 MB |
-| | **Boost 3.2.0** | **2.5 s** | 0.9 s | none | **0.03** | **9 MB** | 65 MB |
+| | **TorrBoost 3.2.0** | **2.5 s** | 0.9 s | none | **0.03** | **9 MB** | 65 MB |
 
-**Boost and Mini perform the same during playback: on the mini PC, the TV box and Windows, the differences in CPU, memory and seeking are within measurement error.**
+**TorrBoost and Mini perform the same during playback: on the mini PC, the TV box and Windows, the differences in CPU, memory and seeking are within measurement error.**
 
 TorrServer is version MatriX.152. The mini PC is a Core i5-7260U: a 60 Mbit/s film, only 2 pairs of runs. The TV box is a Ugoos SK1 (Amlogic S5, 5 cores), a powerful one: 3 pairs of runs, films of 77 and 103 Mbit/s. The Windows PC is a Core i5-12400: a 50 Mbit/s film, 2 runs of each server. "Simulated" means a server CPU slowed down on purpose, not a real device: an artificial torrent, an 88 Mbit/s film, 2 runs of each server. Compare neighbouring rows only: conditions differ. Total memory is the last two columns added together.
 
@@ -31,46 +31,45 @@ TorrServer is version MatriX.152. The mini PC is a Core i5-7260U: a 60 Mbit/s fi
 <summary>More about the measurements</summary>
 
 - **The numbers** are medians; stalls are the average per run. On the mini PC, the TV box and Windows, start is counted from adding the torrent; in the simulation, from pressing "watch" with peers already connected. Playback began after 20 MB, or after two seconds of film in the simulation; seeking is a long jump, timed to the same amount, or to 5 MB on Windows. Memory is taken at the moment when the most was in use.
-- **Program memory and cache:** in the simulation and on Windows, the server's whole own memory and the amount of film data in its cache were recorded every 3 seconds; program memory is the difference. On the TV box the cache was not recorded, so the figure is calculated: total memory, 650 MB for TorrServer and 275 MB for Boost, minus a full 256 MB cache. If the cache was not full, the program used more. On the mini PC the cache is on disk, so there is nothing to subtract. On Windows memory means private bytes.
-- **Mini PC:** Linux, Docker, 2 cores and a 350 Mbit/s cap for each server; they took turns going first; we only use pairs where both servers had at least 20 connected peers on average. Both servers had our home settings. Each run played 90 seconds. With only two pairs the figures are rough: start was 11.6 and 13.7 s for TorrServer, 3.9 and 5.6 s for Boost. Boost had more peers connected, 49 against 30 on average, which also affects the start. There were more runs on 27 December 2026, on builds before release 3.0.0: 8 pairs, films of 77 and 103 Mbit/s. For TorrServer and Boost they gave a start of 10.8 and 4.6 s (ranging over 7.1–19.8 and 1.7–11.0), seeking 1.8 and 1.3 s, stalls 1.4 and 0.1 s per run, CPU 0.96 and 0.32 cores, memory 87 and 14 MB.
-- **TV box:** Android 14, 32-bit system, 1 Gbit/s cable, a limit of 50 peers with at least 20 connected, screen off; the servers took turns going first. Another computer read the film over the network; the box itself did not play it. TorrServer stalled in two runs of three, for 7.4 and 11.5 s. Start depends heavily on the torrent: 6.6–25.9 s for TorrServer and 4.4–7.5 s for Boost.
+- **Program memory and cache:** in the simulation and on Windows, the server's whole own memory and the amount of film data in its cache were recorded every 3 seconds; program memory is the difference. On the TV box the cache was not recorded, so the figure is calculated: total memory, 650 MB for TorrServer and 275 MB for TorrBoost, minus a full 256 MB cache. If the cache was not full, the program used more. On the mini PC the cache is on disk, so there is nothing to subtract. On Windows memory means private bytes.
+- **Mini PC:** Linux, Docker, 2 cores and a 350 Mbit/s cap for each server; they took turns going first; we only use pairs where both servers had at least 20 connected peers on average. Both servers had our home settings. Each run played 90 seconds. With only two pairs the figures are rough: start was 11.6 and 13.7 s for TorrServer, 3.9 and 5.6 s for TorrBoost. TorrBoost had more peers connected, 49 against 30 on average, which also affects the start. There were more runs on 27 December 2026, on builds before release 3.0.0: 8 pairs, films of 77 and 103 Mbit/s. For TorrServer and TorrBoost they gave a start of 10.8 and 4.6 s (ranging over 7.1–19.8 and 1.7–11.0), seeking 1.8 and 1.3 s, stalls 1.4 and 0.1 s per run, CPU 0.96 and 0.32 cores, memory 87 and 14 MB.
+- **TV box:** Android 14, 32-bit system, 1 Gbit/s cable, a limit of 50 peers with at least 20 connected, screen off; the servers took turns going first. Another computer read the film over the network; the box itself did not play it. TorrServer stalled in two runs of three, for 7.4 and 11.5 s. Start depends heavily on the torrent: 6.6–25.9 s for TorrServer and 4.4–7.5 s for TorrBoost.
 - **Windows:** the torrent and the server were on one computer, with no internet involved; 13 peers were sending and 12 were silent, all over TCP. Each run played 25 seconds. Do not compare these rows with live torrents.
-- **Boost and Mini:** 7 pairs on the mini PC under the same peer condition, 3 on the TV box, 7 runs each on Windows. With live torrents, Mini's median start was longer: 7.3 s against 4.2 on the mini PC and 5.8 against 4.2 on the TV box. The spread within each version is larger than that difference: on the mini PC, 1.6–12.4 s for Mini and 2.5–16.6 s for Boost.
+- **TorrBoost and Mini:** 7 pairs on the mini PC under the same peer condition, 3 on the TV box, 7 runs each on Windows. With live torrents, Mini's median start was longer: 7.3 s against 4.2 on the mini PC and 5.8 against 4.2 on the TV box. The spread within each version is larger than that difference: on the mini PC, 1.6–12.4 s for Mini and 2.5–16.6 s for TorrBoost.
 - **Simulation:** 50 peers, all using uTP. TorrServer's stalls were 7.2 and 16.7 s on a quarter of a core, 48.6 and 23.6 s on the slow cores. With half a core, and with cores five times slower, neither server stalled; that was tested on a build from 28 December 2026. A real low-power device may use 2–3 times more CPU than the simulation showed.
-- **Builds:** release 3.2.0 on the mini PC, on Windows and in the simulation, measured on 29 December 2026. Release 3.0.0 on the TV box, file `linux-armv7`. Boost and Mini were compared on 3.0.0; Mini for the TV box and Windows was built from the same code and is not in the release.
+- **Builds:** release 3.2.0 on the mini PC, on Windows and in the simulation, measured on 29 December 2026. Release 3.0.0 on the TV box, file `linux-armv7`. TorrBoost and Mini were compared on 3.0.0; Mini for the TV box and Windows was built from the same code and is not in the release.
 
 Your numbers will differ; if you measure, please send them.
 
 </details>
 
-## Boost or Mini
+## TorrBoost or Mini
 
 This repository holds two versions built from the same code. The download engine is the same in both.
 
-| | Boost | Boost Mini |
+| | TorrBoost | TorrBoost Mini |
 |---|---|---|
 | For whom | most people | those who watch in a separate player and want only the essentials |
 | What is inside | everything under "Features" | server, web page, manual, full downloads, password |
 | What is missing | — | HTTPS, DLNA, search, subtitles and transcoding in the browser, watched marks and resume positions in Kodi add-ons, network discovery and the other modules |
 | Docker image | about 33 MB | about 8.5 MB |
 | Memory with no torrents | 4.7 MB | 3.5 MB |
-| What to download | the archive for your system or `torrserver-boost-3.2.0-docker-….tar.gz` | `torrserver-boost-mini-3.2.0-docker-….tar.gz` or the Android app, `torrserver-boost-mini-3.2.0-android.apk` |
+| What to download | the archive for your system or the image `ghcr.io/rustynail1355/torrboost` | the image `ghcr.io/rustynail1355/torrboost-mini` or the Android app, `torrserver-boost-mini-3.3.0-android.apk` |
 
-If unsure, take Boost: modules that are off do not run. The load during playback is the same, as the [measurements](#measurements) show. Mini has not been run with Kodi yet.
+If unsure, take TorrBoost: modules that are off do not run. The load during playback is the same, as the [measurements](#measurements) show. Mini has not been run with Kodi yet.
 
 ## Run
 
-Files are on the [releases](https://github.com/rustynail1355/torrserver-boost/releases) page. An ordinary computer needs `amd64`, 64-bit ARM needs `arm64`, older 32-bit ARM needs `armv7` (archive only, no Docker).
+Files are on the [releases](https://github.com/rustynail1355/torrboost/releases) page. An ordinary computer needs `amd64`, 64-bit ARM needs `arm64`, older 32-bit ARM needs `armv7` (archive only, no Docker).
 
 **Docker:**
 
 ```sh
-docker load -i torrserver-boost-3.2.0-docker-amd64.tar.gz
 docker run -d --name torrserver --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 \
-  -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:3.2.0-amd64
+  -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config ghcr.io/rustynail1355/torrboost
 ```
 
-For Mini, replace `torrserver-boost` with `torrserver-boost-mini` in both commands; for ARM, replace `amd64` with `arm64`. Keep `0.0.0.0:` in front of the port: without it Docker opens the port over IPv6 too, and a stranger from the internet may look like a home device to the server. Disk cache, variables and updating are covered in the [image guide](rust/docker/image/README.en.md).
+For Mini, replace `torrboost` with `torrboost-mini`. Docker picks the image for your CPU, `amd64` or `arm64`, itself. Keep `0.0.0.0:` in front of the port: without it Docker opens the port over IPv6 too, and a stranger from the internet may look like a home device to the server. Disk cache, variables and updating are covered in the [image guide](rust/docker/image/README.en.md).
 
 **Linux:** unpack the archive and run it. There is nothing to install.
 
@@ -81,7 +80,7 @@ mkdir -p ~/torrserver
 
 To have the server start with the computer, run `sudo sh install.sh --local` in the unpacked folder: it installs the program as a systemd service. Updating, going back to the previous version and removal are described in the [installation guide](rust/linux/README.md) (in Russian).
 
-**Android and TVs (experimental):** install `torrserver-boost-mini-3.2.0-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains Boost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
+**Android and TVs (experimental):** install `torrserver-boost-mini-3.3.0-android.apk` and open the app once, otherwise Android will not let it start by itself. It contains TorrBoost Mini and needs Android 7 or newer. The app keeps the server running in the background, starts it when the device is turned on and shows the address for your player. It also has Start and Stop buttons and a port setting, all usable with a remote. If the server is not running after the TV is turned on, look for an autostart permission in the TV settings. What has and has not been tested is listed [below](#not-tested-yet).
 
 **Windows:** unpack the archive and run `torrserver.exe --path C:\torrserver`. The program is not digitally signed, so Windows may warn you and an antivirus may take it for malware: Kaspersky did that to one of our earlier builds. You can check the file against `SHA256SUMS` on the release page. Started with a double click or with `--tray`, the program shows an icon near the clock instead of a black window: its menu opens the web page, stops the server, turns on starting at sign-in and exits. With a double click, the settings are kept next to the program; without a window, the log goes to `torrserver.log` beside them. While something is playing, the computer does not go to sleep by itself.
 
@@ -92,7 +91,7 @@ Open `http://localhost:8090`, or `http://computer-address:8090` from another dev
 - Several torrents and players at once, seeking, preload, magnet links and .torrent files, playlists, watched marks.
 - Cache in memory or on disk.
 - **Full downloads:** a film or a season as ordinary files in your folder. Watching comes first: the server downloads only while the viewer has enough buffered. Downloaded files play from the disk, without the internet. It turns on when you set the folder, which must already exist: the server does not create it. The "Downloads" tab on the page works like a torrent client: queue, speed, files, peers, trackers. Mini has it too.
-- **The next episode** starts downloading in advance and opens at once. It needs a cache of 384 MB, or 640 MB for torrents with 16 MB pieces, and does not work with the default 64 MB.
+- **The next episode** starts downloading in advance and opens at once. This works by itself with a cache of 512 MB or more; with a smaller one, turn it on with the `next_episode` line in `[cache]`.
 - Speed that follows the buffer, if you turn it on: downloads fast while little is buffered ahead of the player, then eases off. You set the rules.
 - **Updating with a button:** Settings → "Update". The server downloads the new release from GitHub, checks its signature, waits until nobody is watching and tries it with your settings. If the new version does not start, the old one stays. On Windows, and on Linux if the server may write to its own folder, it installs the update itself; in Docker, on Android, in Mini and after `install.sh` the page tells you what to do. The server never looks for updates on its own. Version 3.1.0 and older have no such button: move to 3.2.0 by hand.
 - **The manual is inside the server,** on the "Manual" tab: installation, players, every setting, troubleshooting. It has a search and works without the internet. If an AI assistant sets the server up for you, give it the address `/llms.txt` on your server: it explains where to start.
@@ -143,7 +142,7 @@ If a torrent has only one or two peers, the film may not start or may stall.
 
 ## What inspired us
 
-**First of all, [TorrServer](https://github.com/YouROK/TorrServer)** (GPL-3.0), written by [YouROK](https://github.com/YouROK), [tsynik](https://github.com/tsynik) and contributors. Our thanks to them: the idea itself and the whole way the server talks to apps come from there. What set this project off was that TorrServer does not always run well on low-power computers. I wanted to do the same job with less. That is how Boost began.
+**First of all, [TorrServer](https://github.com/YouROK/TorrServer)** (GPL-3.0), written by [YouROK](https://github.com/YouROK), [tsynik](https://github.com/tsynik) and contributors. Our thanks to them: the idea itself and the whole way the server talks to apps come from there. What set this project off was that TorrServer does not always run well on low-power computers. I wanted to do the same job with less. That is how TorrBoost began.
 
 | Project | License | What it gave us |
 |---|---|---|
@@ -160,7 +159,7 @@ Almost 100% of the code was written by AI (Claude) from my assignments; the deci
 
 ## Feedback
 
-I welcome any feedback and criticism: "it doesn't work", "this is done wrong" and "TorrServer is faster for me" included. Write in [Issues](https://github.com/rustynail1355/torrserver-boost/issues), in English or Russian.
+I welcome any feedback and criticism: "it doesn't work", "this is done wrong" and "TorrServer is faster for me" included. Write in [Issues](https://github.com/rustynail1355/torrboost/issues), in English or Russian.
 
 If something broke, please include:
 - the server version, system and device;
@@ -168,7 +167,7 @@ If something broke, please include:
 - what you did and what you saw;
 - the log lines from that time. Remove anything personal first: torrent names, addresses, keys.
 
-TorrServer Boost is a separate project. TorrServer's authors are not responsible for it; please do not take questions about it to them.
+TorrBoost is a separate project. Up to version 3.2.0 it was called TorrServer Boost, and the release files and the Linux service still carry that name. TorrServer's authors are not responsible for it; please do not take questions about it to them.
 
 ## Security and responsibility
 
@@ -193,7 +192,7 @@ To check a file yourself, put it in one folder with `SHA256SUMS` and run on Linu
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-On Windows, compare the output of `certutil -hashfile FILE SHA256` with the line in `SHA256SUMS`. With [GitHub CLI](https://cli.github.com) one command checks the file against the locked release: `gh release verify-asset v<number> FILE -R rustynail1355/torrserver-boost`. The signature check with OpenSSL is described in [update.md](rust/docs/update.md).
+On Windows, compare the output of `certutil -hashfile FILE SHA256` with the line in `SHA256SUMS`. With [GitHub CLI](https://cli.github.com) one command checks the file against the locked release: `gh release verify-asset v<number> FILE -R rustynail1355/torrboost`. The signature check with OpenSSL is described in [update.md](rust/docs/update.md).
 
 This proves that the file is the one we published. It does not make Windows trust it: see the next section.
 

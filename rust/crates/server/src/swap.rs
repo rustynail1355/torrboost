@@ -7,7 +7,7 @@
 //! 4. получилось — файлы меняются местами, прежняя остаётся в `torrserver.prev`; нет — настройки возвращаются из
 //!    копии, и этот же процесс продолжает работать.
 
-use crate::version::{NAME, VERSION};
+use crate::version::{NAME, OLD_NAME, VERSION};
 use crate::{Exit, log, update};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -107,7 +107,7 @@ impl New {
             return Err(bad(out.status.to_string()));
         }
         // Номер внутри разошёлся с номером выпуска: обновлялись бы без конца.
-        if said.trim() != format!("{NAME} {}", self.version) {
+        if ![NAME, OLD_NAME].iter().any(|n| said.trim() == format!("{n} {}", self.version)) {
             return Err(format!(
                 "в файле выпуска {} другая программа: «{}»",
                 self.version,

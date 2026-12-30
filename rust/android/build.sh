@@ -7,8 +7,8 @@ export LC_ALL=C.UTF-8
 kind=$1 num=$2 repo=$3
 cd /src/android
 T=/opt/android/tools JAR=/opt/android/platform/android.jar W=$(mktemp -d)
-id=io.github.rustynail1355.torrserver name="TorrServer Boost" pre=
-if [ "$kind" = mini ]; then id=$id.mini name="TorrServer Boost Mini" pre=mini-; fi
+id=io.github.rustynail1355.torrserver name="TorrBoost" pre=
+if [ "$kind" = mini ]; then id=$id.mini name="TorrBoost Mini" pre=mini-; fi
 out=/src/out/torrserver-boost-${pre}android.apk
 rm -f "$out"
 # Номер для Android — целое, которое только растёт: рабочая сборка 3.0.1 — 300010, выпуск — 300011.

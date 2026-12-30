@@ -3,16 +3,17 @@
 Нужны systemd и процессор x86-64, ARM64 или ARMv7. Одна команда ставит последний выпуск, она же обновляет:
 
 ```sh
-curl -fsSL https://github.com/rustynail1355/torrserver-boost/releases/latest/download/install.sh | sudo sh
+curl -fsSL https://github.com/rustynail1355/torrboost/releases/latest/download/install.sh | sudo sh
 ```
 
 Без интернета: распакуйте архив выпуска для своего процессора и запустите в его папке `sudo sh install.sh --local`.
 
 | Команда | Что делает |
 |---|---|
-| `sudo sh install.sh --version 3.2.0` | ставит названный выпуск |
+| `sudo sh install.sh --version 3.3.0` | ставит названный выпуск |
 | `sudo sh install.sh --port 8097` | первая установка на другом порту, если 8090 занят, например прежним TorrServer |
 | `sudo sh install.sh --fuse /srv/torrents` | показывает раздачи папкой на этом компьютере, нужен пакет `fuse3`. Папка должна быть новой или пустой |
+| `sudo sh install.sh --lang ru` | сообщения по-русски, `--lang en` — по-английски. Без ключа — на языке системы. Одной командой: `curl … \| sudo sh -s -- --lang ru` |
 | `sudo sh install.sh rollback` | возвращает прежнюю программу |
 | `sudo sh install.sh remove` | убирает программу и службу, настройки и раздачи остаются |
 

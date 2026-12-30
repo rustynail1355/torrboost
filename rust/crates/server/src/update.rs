@@ -7,7 +7,7 @@
 use crate::app::{App, Fields, error, json};
 use crate::guard::danger;
 use crate::settings::json_only;
-use crate::version::{NAME, VERSION};
+use crate::version::VERSION;
 use crate::{Exit, log, swap};
 use aws_lc_rs::{digest, signature};
 use serde_json::{Value, json as js};
@@ -102,7 +102,7 @@ struct Release {
 /// Как называется эта программа в выпуске.
 fn target() -> Option<&'static str> {
     // Отдельной программы Mini в выпуске нет: только образ и приложение для Android.
-    if NAME != "TorrServer Boost" {
+    if !cfg!(feature = "full") {
         return None;
     }
     match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -152,17 +152,25 @@ fn signed(text: &[u8], sig: &str, keys: &str) -> bool {
         .any(|s| keys.iter().any(|k| signature::UnparsedPublicKey::new(&signature::ED25519, k).verify(text, &s).is_ok()))
 }
 
-/// Номер выпуска по именам образов: они есть всегда, и для Mini тоже.
-fn version_of(sums: &str) -> Option<String> {
-    let name = |l: &str| l.split_whitespace().nth(1).map(|n| n.trim_start_matches('*').to_string());
-    sums.lines().filter_map(name).find_map(|n| {
-        let v = n.strip_prefix("torrserver-boost-")?.strip_suffix("-source.tar.gz")?;
-        numbers(v).map(|_| v.to_string())
+/// С чего начинаются имена файлов выпуска: новое имя и прежнее. Выпуски пока выходят с прежним, 3.2.0 знает только его.
+const FILES: [&str; 2] = ["torrboost", "torrserver-boost"];
+
+/// Начало имён и номер выпуска — по архиву исходников: он есть всегда.
+fn version_of(sums: &str) -> Option<(&'static str, String)> {
+    let names = || sums.lines().filter_map(|l| l.split_whitespace().nth(1)).map(|n| n.trim_start_matches('*'));
+    FILES.into_iter().find_map(|ours| {
+        names().find_map(|n| {
+            let v = n.strip_prefix(ours)?.strip_prefix('-')?.strip_suffix("-source.tar.gz")?;
+            numbers(v).map(|_| (ours, v.to_string()))
+        })
     })
 }
 
-fn pick(sums: &str, version: &str, target: &str) -> Option<Release> {
-    let file = format!("torrserver-boost-{version}-{target}");
+/// Готовый образ Docker: сюда его выкладывает `docker/publish.sh`.
+const IMAGE: &str = if cfg!(feature = "full") { "ghcr.io/rustynail1355/torrboost" } else { "ghcr.io/rustynail1355/torrboost-mini" };
+
+fn pick(sums: &str, ours: &str, version: &str, target: &str) -> Option<Release> {
+    let file = format!("{ours}-{version}-{target}");
     let mut found = sums.lines().filter_map(|l| {
         let (sum, name) = l.split_once(char::is_whitespace)?;
         (name.trim_start_matches([' ', '*']) == file).then(|| hex(sum))?
@@ -205,8 +213,8 @@ fn get(url: &str, max: usize, time: Duration, socks: Option<&Socks>, seen: impl 
     }
 }
 
-/// Спрашивает о последнем выпуске. Возвращает номер и проверенный список сумм.
-fn ask(socks: Option<&Socks>) -> Result<(String, String), String> {
+/// Спрашивает о последнем выпуске. Возвращает начало имён файлов, номер и проверенный список сумм.
+fn ask(socks: Option<&Socks>) -> Result<(&'static str, String, String), String> {
     // Отказ от подписи — только явным словом в update-keys.txt, а не пустым списком.
     let unsigned = KEYS == "unsigned";
     if !unsigned && !KEYS.split_whitespace().any(|k| hex::<32>(k).is_some()) {
@@ -220,8 +228,8 @@ fn ask(socks: Option<&Socks>) -> Result<(String, String), String> {
     if !unsigned && !signed(sums.as_bytes(), &list("SHA256SUMS.sig")?, KEYS) {
         return Err("подпись выпуска не сходится: файлы на GitHub не от автора программы или испорчены. Ничего не менял".into());
     }
-    let v = version_of(&sums).ok_or("в выпуске не указан номер версии")?;
-    Ok((v, sums))
+    let (ours, v) = version_of(&sums).ok_or("в выпуске не указан номер версии")?;
+    Ok((ours, v, sums))
 }
 
 /// Скачивает выпуск, проверяет и кладёт программу рядом с нынешней.
@@ -292,7 +300,7 @@ fn answer(more: Value) -> Response {
     }
     let mut v = js!({
         "version": VERSION, "how": how(&exe), "arch": arch, "site": SITE, "file": exe.to_string_lossy(),
-        "image": if NAME == "TorrServer Boost" { "torrserver-boost" } else { "torrserver-boost-mini" },
+        "image": IMAGE,
     });
     let all = v.as_object_mut().unwrap();
     for part in [state, more] {
@@ -335,7 +343,7 @@ pub fn update(app: &App, r: &mut Request) -> Result<Response, Response> {
             return Err(error(409, "здесь сервер не может заменить себя сам"));
         }
     }
-    let (version, sums) = ask(socks.as_ref()).map_err(|e| error(502, &e))?;
+    let (ours, version, sums) = ask(socks.as_ref()).map_err(|e| error(502, &e))?;
     let fresh = newer(&version, VERSION);
     if action == "check" {
         *now() = Now::Idle;
@@ -344,7 +352,8 @@ pub fn update(app: &App, r: &mut Request) -> Result<Response, Response> {
     if !fresh || q.text("version")? != version {
         return Err(error(409, "на GitHub уже другая версия, проверьте ещё раз"));
     }
-    let release = target().and_then(|t| pick(&sums, &version, t)).ok_or_else(|| error(502, "в выпуске нет программы для этой системы"))?;
+    let release =
+        target().and_then(|t| pick(&sums, ours, &version, t)).ok_or_else(|| error(502, "в выпуске нет программы для этой системы"))?;
     HURRY.store(false, Relaxed);
     aim(&version);
     *now() = Now::Loading(0, 0);
@@ -409,12 +418,20 @@ mod tests {
         let sums = format!(
             "{b}  install.sh\n{b}  torrserver-boost-3.2.0-docker-amd64.tar.gz\n{a}  torrserver-boost-3.2.0-linux-amd64.tar.gz\n{b} *torrserver-boost-3.2.0-windows-amd64.zip\n{b}  torrserver-boost-3.2.0-source.tar.gz\n"
         );
-        assert_eq!(version_of(&sums).as_deref(), Some("3.2.0"));
-        let r = pick(&sums, "3.2.0", "linux-amd64.tar.gz").unwrap();
+        let old = "torrserver-boost";
+        assert_eq!(version_of(&sums), Some((old, "3.2.0".into())));
+        let r = pick(&sums, old, "3.2.0", "linux-amd64.tar.gz").unwrap();
         assert_eq!((r.file.as_str(), r.sum), ("torrserver-boost-3.2.0-linux-amd64.tar.gz", [0xaa; 32]));
-        assert_eq!(pick(&sums, "3.2.0", "windows-amd64.zip").unwrap().sum, [0xbb; 32]);
-        assert!(pick(&sums, "3.2.0", "linux-arm64.tar.gz").is_none() && pick(&sums, "3.1.0", "linux-amd64.tar.gz").is_none());
-        assert!(pick(&(sums.clone() + &sums), "3.2.0", "linux-amd64.tar.gz").is_none(), "две строки об одном файле");
+        assert_eq!(pick(&sums, old, "3.2.0", "windows-amd64.zip").unwrap().sum, [0xbb; 32]);
+        assert!(pick(&sums, old, "3.2.0", "linux-arm64.tar.gz").is_none() && pick(&sums, old, "3.1.0", "linux-amd64.tar.gz").is_none());
+        assert!(pick(&(sums.clone() + &sums), old, "3.2.0", "linux-amd64.tar.gz").is_none(), "две строки об одном файле");
         assert!(version_of("x  torrserver-boost-3.2.0-dev-source.tar.gz\n").is_none() && version_of("").is_none());
+        // Выпуск с новыми именами, один или рядом с прежними.
+        let new = sums.replace(old, "torrboost");
+        for all in [new.clone(), sums + &new] {
+            assert_eq!(version_of(&all), Some(("torrboost", "3.2.0".into())));
+            let r = pick(&all, "torrboost", "3.2.0", "linux-amd64.tar.gz").unwrap();
+            assert_eq!((r.file.as_str(), r.sum), ("torrboost-3.2.0-linux-amd64.tar.gz", [0xaa; 32]));
+        }
     }
 }

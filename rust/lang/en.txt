@@ -1,4 +1,4 @@
-# TorrServer Boost texts. One file is one language, how to translate: lang/README.md
+# TorrBoost texts. One file is one language, how to translate: lang/README.md
 #
 # Left of the = sign is a name for the program: do not change it. Translate what is on the right.
 # {1}, {size} and other words in braces are replaced with a number or a name. Keep them, but put them where they fit.
@@ -79,6 +79,9 @@ dltop = To top
 dlhigh = Up
 dllow = Down
 dlsure = Remove “{name}” from downloads? Unfinished files are erased in any case.
+# “Remove” was pressed while the disk is disconnected.
+dllost = The files of “{name}” are missing, is the disk connected? They cannot be erased now. Connect the disk and try again. Or remove it from the list only: the files on the disk will stay, and downloads from this folder that have not started will be paused.
+dlforget = Remove from the list only
 dlskip = skipped, {size}
 dlpick = Files to download: {count} of {all}, {size}.
 dlnoinfo = The file list will come with the torrent metadata.
@@ -163,6 +166,12 @@ dark = Dark
 # “memory 45 MB” at the top of the page.
 mem = memory
 unset = not set
+# “Fill before start” while you have no number of your own: in a narrow empty field, keep it short.
+preusual = up to 32 MB
+preunit = Megabytes or percent
+# Same setting: the size is larger than the cache itself.
+precap = limited by the cache
+precalc = The cache size is a formula, so it cannot be converted. Type a new number and choose the unit.
 # The decimal sign: 1.5 or 1,5.
 comma = .
 # Bytes, kilobytes, megabytes, gigabytes, terabytes.
@@ -490,7 +499,7 @@ disk_memory = The cache is in memory, up to {size}. It needs no disk.
 disk_unknown = The system did not say how much space is free.
 
 [page.updhow]
-docker = The server runs in Docker and cannot replace itself from inside. Download the image torrserver-boost…docker-{arch} from the release page, load it and create the container again with the new number. Settings stay in their folder:
+docker = The server runs in Docker and cannot replace itself from inside. Download the new image and create the container again with the same commands as during installation, using this image name. Settings stay in their folder:
 script = The server was installed with install.sh, and only the administrator can change the program. Run the same command on that computer, settings are kept:
 android = The server runs inside the Android app. Download the .apk file from the release page and install it over the old one, settings are kept.
 closed = The server may not write to the folder with the program. Download the archive from the release page, stop the server and replace this file:
@@ -498,7 +507,7 @@ own = The release has no ready program for this build: build it from the source 
 
 [page.updcmd]
 # Commands: do not translate.
-docker = docker load -i {image}-{latest}-docker-{arch}.tar.gz
+docker = docker pull {image}:{latest}
 script = curl -fsSL {site}/latest/download/install.sh | sudo sh
 closed = {file}
 
@@ -601,9 +610,9 @@ cache.size.hint = Shared by all torrents.
 cache.ahead = Share ahead
 cache.ahead.hint = How much cache to keep ahead of playback. The rest is for rewinding.
 cache.preload = Fill before start
-cache.preload.hint = With a large cache use 1%, or the film takes long to start.
+cache.preload.hint = A size in megabytes or a share of the cache. The more, the longer the film takes to start.
 cache.next_episode = Next episode
-cache.next_episode.hint = How much to load early once the current one is well buffered. Needs a cache about eight times larger. no — never.
+cache.next_episode.hint = How much to load early so that it starts at once. Works by itself with a cache of 512 MB or more, your own number — with any. At most an eighth of the cache. no — never.
 cache.clear_on_stop = Clear on close
 cache.clear_on_stop.hint = Delete the disk cache when a torrent closes.
 download.path = Folder
@@ -1169,6 +1178,121 @@ busy = Port {1} is used by another program. Enter a different one.
 # {1} is the port that is taken, {2} is a free one.
 busy_try = Port {1} is used by another program. Enter a different one, for example {2}: it is free.
 
+[help]
+# The answer to `torrserver --help` in a terminal. Each line explains one launch option.
+intro = The options are the same as in TorrServer and take priority over the settings file torrserver.conf.
+# Words in place of a value, in capital letters: --path FOLDER.
+value.folder = FOLDER
+value.port = PORT
+value.address = ADDRESS
+value.net = NETWORK
+value.file = FILE
+value.bytes = BYTES
+value.what = WHAT
+value.key = TOKEN
+path = settings folder, the current one by default
+port = server port, 8090 by default
+ip = address to accept connections on; can be repeated
+allow = who may connect, home networks by default; can be repeated
+httpauth = ask for a user name and password
+searchwa = search works without the password
+rdb = read only: save neither torrents nor settings
+dontkill = do not stop on a system signal, only through the /shutdown address
+ui = open the web page in a browser
+tray = an icon next to the clock instead of this window; a double click on the program does the same, --tray=no turns it off
+logpath = log file
+weblogpath = request log file
+torrentsdir = add torrents from the .torrent files in this folder
+maxsize = do not serve files larger than this
+torrentaddr = address and port for peers: 192.168.1.10:50000 or :50000
+pubipv4 = external IPv4 address
+pubipv6 = external IPv6 address
+proxyurl = proxy, for example socks5://127.0.0.1:1080; if it has a password, use the TS_PROXYURL variable instead
+proxymode = what goes through the proxy: tracker, peers or full
+tgtoken = turn on the Telegram bot; the TS_TELEGRAM_TOKEN variable is safer
+fusepath = show torrents as a folder on the disk (Linux)
+webdav = torrents as the network folder /dav
+ssl = a second port with HTTPS
+sslport = HTTPS port, 8091 by default
+sslcert = certificate file and key file
+force-https = redirect from the plain port to HTTPS
+http-media = but keep video on the plain port too
+https-only = close the plain port
+as-torrserver = introduce itself as the original TorrServer
+reset-settings = reset the settings and exit
+trial = run for five seconds and exit: this is how the server tries a new version, the success code is 86
+manual = print the full manual in English or in Russian
+version = version
+# {1} — codes of all the languages: en, ru.
+help = this help; languages: {1}
+more = The running server has the full manual too, no internet needed: the "Manual" tab on its page.\nGive an AI assistant the address http://server-address:8090/llms.txt
+
+[install]
+# Messages of linux/install.sh, the installer for Linux. They are copied into it by the command
+# LANG_FIX=1 cargo test -p ts-lang installer
+error = ERROR
+usage.install = install or update
+usage.local = install the program from this folder, without internet
+usage.rollback = bring back the previous program
+usage.remove = remove; settings and torrents stay
+usage.port = server port, for the first installation only
+usage.fuse = show torrents as a folder on this computer; needs the fuse3 package
+usage.lang = language of these messages: {1}
+# {1} — processor name from the system.
+noarch = there is no prebuilt program for the {1} processor
+nocurl = curl or wget is needed
+from_folder = Installing the program from the folder {1}
+nosums = the list of release files could not be downloaded: {1}
+# {1} — system and processor: linux-amd64.
+noprogram = the release has no program for {1}
+manyprograms = the release has several programs for {1}
+loading = Downloading {1}
+noload = the program could not be downloaded: {1}
+badsum = the downloaded file does not match SHA256SUMS: the download was cut off or the file was replaced
+noinside = there is no program in the archive
+fuse_need = --fuse needs the fuse3 package
+fuse_path = --fuse: the path must not contain "..", "." or extra "/"
+fuse_link = --fuse: {1} is a link, an ordinary folder is needed
+fuse_notdir = --fuse: {1} is not a folder
+fuse_root = --fuse: {1} is a folder in the root of the disk, choose a folder inside it
+fuse_full = --fuse: the folder {1} is not empty, an empty or new one is needed
+busy_folder = the folder {1} already exists and has something in it. Move that somewhere else and try again
+unfinished = The last installation was not finished, bringing back what was there before it
+norun = the program does not run on this system
+# {1} — what the program calls itself.
+wrong = this is not TorrBoost: {1}
+nouser = the user {1} was not created
+port_kept = Settings already exist, --port has no effect
+port_later = The server is already installed, --port has no effect: change the port in the settings
+same_broken = this version is already installed but does not work: see {1}
+same = Already installed: {1}
+first_failed = the server did not start, the reason is above; the installation was cancelled. If the port is taken by another program, try again with --port 8097
+both_failed = the new version did not start, and neither did the previous one: see {1}
+new_failed = the new version did not start, the reason is above. The previous one is back and running
+# {1} — program and version.
+ready = Done: {1}
+ready_was = Done: {1}, previously {2}
+page = Web page and address for the player: http://{1}:{2}
+# In place of the address, if it is not known: http://address-of-this-computer:8090
+this_computer = address-of-this-computer
+folders = Settings and torrents: {1}, log: {2}
+fuse_failed = the server works, but the folder {1} was not mounted: see {2}
+finish_first = the last installation was not finished: run it again
+noprev = there is no previous program
+prev_failed = the previous program did not start, the current one is kept: see {1}
+back = Running {1}. Settings were not changed; their copy from before the update is {2}
+removed = The program and the service are removed. Settings and torrents are still in {1}, and the user {2} is kept too
+need_version = --version: a release number is needed
+need_port = --port: a number from 1 to 65535 is needed
+need_fuse = --fuse: a full path of Latin letters and digits is needed
+need_lang = --lang: use one of these languages: {1}
+unknown = unknown option: {1}
+root = root privileges are required: run it with sudo
+nosystemd = there is no systemd here. The program can run without a service too: ./torrserver --path folder
+local_version = --local and --version do not work together
+local_none = --local: there is no torrserver program next to install.sh
+running = an installation is already running
+
 [errors]
 # Errors and their reasons. Parts are joined on screen: “line 5: the value is missing. The default is used: 8090”. That is why most start with a small letter and have no full stop.
 ## Who may connect
@@ -1379,6 +1503,9 @@ e192 = not enough space: {1} MB is needed including the queue and the reserve, {
 e193 = not saved: {1}
 e194 = there is no such download
 e195 = the list of files has changed, try again
+e353 = the files are missing, is the disk connected? They cannot be erased: {1}
+e354 = folder {1} has no started files, is the disk connected?
+e355 = removed from the list, but the file was not erased: {1}
 
 ## Updating the server
 e196 = the new program was not written to {1}: {2}
@@ -1552,3 +1679,4 @@ e348 = a Windows service has no desktop
 e349 = this Windows has no desktop
 e350 = the path is too long, Windows runs commands of up to {1} characters
 e351 = there is nothing to open a browser with
+e360 = use a percentage from 0 to 100% or a size, for example 200 MB

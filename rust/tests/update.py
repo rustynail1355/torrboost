@@ -13,6 +13,7 @@ import compare as C
 OLD, NEW, KEY = map(os.path.abspath, sys.argv[1:4]); SHOTS = sys.argv[4] if len(sys.argv) > 4 else None
 SITE, PORT, PEERS, C.TRACK_PORT = 18390, 18391, 18392, 18393
 FILES, HITS, SLOW, bad = {}, [], [0], []
+MOVED = [False]  # репозиторий переименован: старый адрес отвечает 301, а файлы, как на GitHub, лежат за двумя 302
 def numbers():
     """Номер этой сборки из Cargo.toml и следующий за ним: им притворяется новая версия."""
     old = re.search(r'^version = "(\d+)\.(\d+)\.(\d+)"', open("Cargo.toml", encoding="utf-8").read(), re.M).groups()
@@ -30,6 +31,10 @@ def ok(name, cond, extra=""):
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         HITS.append(self.path); b = FILES.get(self.path.replace("/releases/", "", 1))
+        if MOVED[0]:
+            p = self.path; b = FILES.get(p[7:]) if p.startswith("/asset/") else None
+            to = "/new" + p if p.startswith("/releases/") else "/new/releases/by-number/" + p[14:] if p.startswith("/new/releases/latest/") else "/asset/" + p.split("/", 3 + p.startswith("/new/releases/by-number/"))[-1] if p.startswith("/new/") else None
+            if to: self.send_response(301 if p.startswith("/releases/") else 302); self.send_header("Location", to); self.send_header("Content-Length", "0"); self.end_headers(); return
         self.send_response(200 if b is not None else 404); self.send_header("Content-Length", str(len(b or b""))); self.end_headers()
         for i in range(0, len(b or b""), 1 << 20):
             self.wfile.write(b[i:i + (1 << 20)]); time.sleep(SLOW[0])
@@ -37,14 +42,14 @@ class Site(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
 
-def release(body, v=V, key=KEY, spoil=""):
+def release(body, v=V, key=KEY, spoil="", ours="torrserver-boost"):
     """Выпуск с программой `body`: те же имена и тот же порядок подписи, что у release.sh."""
-    name = f"torrserver-boost-{v}-linux-amd64"; buf = io.BytesIO()
+    name = f"{ours}-{v}-linux-amd64"; buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as t:
         for n, b in ((name + "/README.md", b"x"), (name + "/torrserver", body)):
             i = tarfile.TarInfo(n); i.size = len(b); i.mode = 0o755; t.addfile(i, io.BytesIO(b))
     pack = buf.getvalue(); line = lambda b, n: f"{hashlib.sha256(b).hexdigest()}  {n}\n"
-    sums = (line(pack, name + ".tar.gz") + line(b"", f"torrserver-boost-{v}-source.tar.gz")).encode()
+    sums = (line(pack, name + ".tar.gz") + line(b"", f"{ours}-{v}-source.tar.gz")).encode()
     with tempfile.NamedTemporaryFile() as f:
         f.write(sums); f.flush()
         sig = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", f.name], capture_output=True, check=True).stdout.hex()
@@ -207,6 +212,20 @@ def protected():
     release(open(NEW, "rb").read()); b.post("install", version=V); b.post("now"); d, _ = b.end(); ok("все строки понятны: новая встаёт, пароль действует", d["version"] == V and b.s.req("GET", "/update", None, {})[0] == 401 and b.text() == b.conf, d); b.close()
 
 
+def renamed():
+    """Репозиторий переименовали; в выпуске новые имена файлов; программа называет себя по-новому или совсем чужой."""
+    MOVED[0] = True
+    try:
+        release(open(NEW, "rb").read()); b = Box(); c, d = b.post("check"); ok("переименованный репозиторий: выпуск виден", c == 200 and d["newer"] and sum("/asset/" in h for h in HITS[-8:]) == 2, (d, HITS[-8:]))
+        b.post("install", version=V); b.post("now"); d, _ = b.end(); ok("переименованный репозиторий: версия встала", d["version"] == V and d["state"] == "idle", d); b.close()
+    finally: MOVED[0] = False
+    b = Box(); release(open(NEW, "rb").read(), ours="torrboost"); c, d = b.post("check"); ok("новые имена файлов: выпуск виден", c == 200 and d["newer"], d)
+    # Прежнее имя в --version — от настоящей программы, новое — от обёртки вокруг неё.
+    wrap = lambda said: f'#!/bin/sh\n[ "$1" = --version ] && echo "{said}" && exit\nexec {NEW} "$@"\n'.encode()
+    release(wrap(f"Boost {V}"), ours="torrboost"); b.post("install", version=V); b.post("now"); d, _ = b.end(); ok("чужое имя в --version: отказ", d["state"] == "failed" and "другая программа" in d["why"], d)
+    release(wrap(f"TorrBoost {V}"), ours="torrboost"); b.post("install", version=V); b.post("now"); d, _ = b.end(); ok("новые имена файлов и новое имя в --version: версия встала", d["version"] == V and d["state"] == "idle", d); b.close()
+
+
 def places():
     release(open(NEW, "rb").read())
     b = Box(); os.chmod(b.root + "/app", 0o555); d = b.post("check")[1]
@@ -253,7 +272,7 @@ def main():
     finally:
         if bad: print(open(b.root + "/out.log").read()[-3000:])
         b.close()
-    unusual(); typos(); protected(); places(); b = Box()
+    unusual(); typos(); protected(); renamed(); places(); b = Box()
     try: page(b)
     finally: b.close()
     print("не прошло:", len(bad), bad or ""); return 1 if bad else 0

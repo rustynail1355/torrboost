@@ -4,7 +4,7 @@
 #   ./release.sh --try      проба без метки: номер будет с -dev, чужие исходники не скачиваются
 #   ./release.sh sources    только исходники чужих программ
 # Программы, оба образа и приложение для Android берутся готовые, сборку не с этого коммита сценарий не примет:
-# сначала ./build.sh, ./build.sh docker, ./build.sh mini и ./build.sh apk. Boost Mini выходит образом и приложением для Android.
+# сначала ./build.sh, ./build.sh docker, ./build.sh mini и ./build.sh apk. TorrBoost Mini выходит образом и приложением для Android.
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")"
 OUT=out/release
@@ -61,12 +61,12 @@ done; done
 apk=out/torrserver-boost-mini-android.apk
 [ -f "$apk" ] || die "нет $apk: ./build.sh apk"
 got=$(python3 -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("assets/SOURCE.txt").decode())' "$apk")
-[[ $got = "TorrServer Boost $num, commit $commit."* ]] || die "$apk собран не с этого коммита («$got»): ./build.sh apk"
+[[ $got = "TorrBoost $num, commit $commit."* ]] || die "$apk собран не с этого коммита («$got»): ./build.sh apk"
 
 # Прошлый выпуск убираем только теперь; скачанные исходники остаются, их сверит sources.
 mkdir -p "$OUT/sources"; find "$OUT" -mindepth 1 -maxdepth 1 ! -name sources -exec rm -rf {} +
 ./build.sh licenses
-echo "TorrServer Boost $num, commit $commit. Source code: ${repo:-not published yet}" > out/licenses/SOURCE.txt
+echo "TorrBoost $num, commit $commit. Source code: ${repo:-not published yet}" > out/licenses/SOURCE.txt
 for f in linux-amd64 linux-arm64 linux-armv7 windows-amd64 android-arm64; do
   name=torrserver-boost-$short-$f; dir=$OUT/$name; ext=; [[ $f != windows* ]] || ext=.exe
   mkdir "$dir"

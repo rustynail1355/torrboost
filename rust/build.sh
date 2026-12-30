@@ -8,7 +8,7 @@
 #   ./build.sh ffprobe    ffprobe для этого образа -> out/ffprobe/; docker собирает его сам, если нужно
 #   ./build.sh ffmpeg     то же для ffmpeg -> out/ffmpeg/
 #   ./build.sh licenses   лицензии чужих библиотек -> out/licenses/; docker делает это сам
-#   ./build.sh apk        приложение Boost Mini для Android и телевизоров -> out/torrserver-boost-mini-android.apk
+#   ./build.sh apk        приложение TorrBoost Mini для Android и телевизоров -> out/torrserver-boost-mini-android.apk
 #   ./build.sh apk-full   то же с полной версией -> out/torrserver-boost-android.apk
 #   ./build.sh apk-key    ключ подписи для них, один раз; лежит вне копии кода, потеряете — обновлять приложение не выйдет
 #   ./build.sh linux-amd64|linux-arm64|linux-armv7|windows-amd64|android-arm64
@@ -73,7 +73,7 @@ if [ "${1:-}" != --inside ]; then
       if [ "$1" = apk-key ]; then
         [ ! -e "$keys/apk.p12" ] && [ ! -e "$keys/password" ] || { echo "ключ уже есть: $keys" >&2; exit 1; }
         (umask 077; mkdir -p "$keys"; head -c 24 /dev/urandom | base64 | tr -d '/+=\n' > "$keys/password")
-        sign "" keytool -genkeypair -keystore /key/apk.p12 -storetype PKCS12 -storepass:file /key/password -alias apk -keyalg RSA -keysize 4096 -validity 18250 -dname "CN=TorrServer Boost"
+        sign "" keytool -genkeypair -keystore /key/apk.p12 -storetype PKCS12 -storepass:file /key/password -alias apk -keyalg RSA -keysize 4096 -validity 18250 -dname "CN=TorrBoost"
         chmod 600 "$keys/apk.p12"
         echo "ключ и пароль к нему: $keys. Сделайте копию обоих файлов"; exit
       fi
@@ -82,14 +82,14 @@ if [ "${1:-}" != --inside ]; then
       IMAGE=$apk inside ${pre}android-armv7 ${pre}android-arm64
       IMAGE=$apk inside licenses android-armv7 android-arm64; cp ../LICENSE out/licenses/
       repo=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml)
-      echo "TorrServer Boost $num, commit $commit. Source code: ${repo:-not published yet}" > out/licenses/SOURCE.txt
+      echo "TorrBoost $num, commit $commit. Source code: ${repo:-not published yet}" > out/licenses/SOURCE.txt
       sign ":ro" /src/android/build.sh $kind "$num" "${repo:-not published yet}"; exit ;;
     docker|mini) ;;
     *) inside "${@:-all}"; exit ;;
   esac
   # Mini — те же исходники и тот же Dockerfile, другой набор признаков и другая его часть.
-  name=torrserver-boost title="TorrServer Boost" stage=full progs="linux-amd64 linux-arm64"
-  if [ "$1" = mini ]; then name=torrserver-boost-mini title="TorrServer Boost Mini" stage=mini progs="mini-linux-amd64 mini-linux-arm64"; mkdir -p out; docker/image/mini-conf.sh > out/torrserver-mini.conf; fi
+  name=torrserver-boost title="TorrBoost" stage=full progs="linux-amd64 linux-arm64"
+  if [ "$1" = mini ]; then name=torrserver-boost-mini title="TorrBoost Mini" stage=mini progs="mini-linux-amd64 mini-linux-arm64"; mkdir -p out; docker/image/mini-conf.sh > out/torrserver-mini.conf; fi
   inside $progs
   inside licenses; cp ../LICENSE out/licenses/
   # Адрес исходников должен быть и в самом образе: из реестра его берут без страницы выпуска.

@@ -34,9 +34,9 @@ def echo(port=8090, secs=15):
     return ""
 
 
-def release(tag, body, spoil=""):
+def release(tag, body, spoil="", ours=NAME):
     """Выпуск с программой `body` (файл в контейнере)."""
-    d, pack = f"/www/download/v{tag}", f"{NAME}-{tag}-linux-amd64"
+    d, pack = f"/www/download/v{tag}", f"{ours}-{tag}-linux-amd64"
     cut = f"truncate -s 100000 {pack}.tar.gz" if spoil == "cut" else f"sed -i 's/^./0/;s/^0\\(.\\)/f\\1/' SHA256SUMS" if spoil == "sum" else "true"
     r = run(f"set -e; mkdir -p {d}/{pack}; cp {body} {d}/{pack}/torrserver; cp /src/torrserver.conf.example {d}/{pack}/; cd {d}; tar -czf {pack}.tar.gz {pack}; rm -r {pack}; cp /src/linux/install.sh .; "
             f"sha256sum *.tar.gz install.sh > SHA256SUMS; {cut}; mkdir -p /www/latest; ln -sfn {d} /www/latest/download")
@@ -48,7 +48,7 @@ def main():
     subprocess.run(["docker", "build", "-q", "-t", IMG, "-f", HERE + "/install.Dockerfile", HERE], check=True, stdout=subprocess.DEVNULL)
     # Прав ровно столько, чтобы запустились systemd и FUSE; хозяйские настройки ядра закрыты.
     subprocess.run(["docker", "run", "-d", "--name", BOX, "--network", "none", "--cgroupns", "private", "--security-opt", "writable-cgroups=true", "--security-opt", "apparmor=unconfined",
-                    "--security-opt", "seccomp=unconfined", "--cap-add", "SYS_ADMIN", "--device", "/dev/fuse", "--tmpfs", "/run", "--tmpfs", "/tmp", "--cpus", "2", "--memory", "1g",
+                    "--security-opt", "seccomp=unconfined", "--cap-add", "SYS_ADMIN", "--device", "/dev/fuse", "-e", "LANG=ru_RU.UTF-8", "--tmpfs", "/run", "--tmpfs", "/tmp", "--cpus", "2", "--memory", "1g",
                     "-v", os.path.dirname(HERE) + ":/src:ro", "-v", binary + ":/ts:ro", IMG], check=True, stdout=subprocess.DEVNULL)
     try:
         for _ in range(30):
@@ -58,6 +58,16 @@ def main():
         run("mkdir -p /www; " + web)
         release("9.0.0", "/ts")
         run(f"mkdir -p /opt/{NAME}/config; touch /opt/{NAME}/config/a"); r = run(SH); ok("чужое в папке программы: отказ, ничего не стёрто", r[0] != 0 and "уже есть" in r[1] and run(f"test -e /opt/{NAME}/config/a")[0] == 0, r); run(f"rm -r /opt/{NAME}")
+        en = SH.replace(" sh", " LANG=en_US.UTF-8 sh")
+        cyr = lambda s: any("\u0400" <= c <= "\u04ff" for c in s)
+        for name, cmd, english in (("английская система", "LANG=en_US.UTF-8 sh /src/linux/install.sh --help", True), ("языка нет", "env -u LANG sh /src/linux/install.sh --help", True), ("незнакомый язык", "LANG=xx_XX sh /src/linux/install.sh --help", True),
+                                   ("LC_ALL главнее", "LC_ALL=C.UTF-8 sh /src/linux/install.sh --help", True), ("русская система", "sh /src/linux/install.sh --help", False), ("--lang en", "sh /src/linux/install.sh --help --lang en", False), ("--lang en раньше", "sh /src/linux/install.sh --lang en --help", True)):
+            r = run(cmd); want = english or cmd.endswith("en"); ok(f"язык справки: {name}", r[0] == 0 and cyr(r[1]) != want and "--fuse" in r[1], r)
+        r = run("sh /src/linux/install.sh --port 0 --lang en"); ok("ошибка раньше --lang тоже на нём", r[0] != 0 and r[1] == "ERROR: --port: a number from 1 to 65535 is needed", r)
+        r = run("sh /src/linux/install.sh --lang"); ok("--lang без языка: отказ", r[0] != 0 and "нужен один из языков: en ru" in r[1], r)
+        r = run("sh /src/linux/install.sh --lang remove"); ok("--lang remove: отказ, а не установка", r[0] != 0 and "нужен один из языков" in r[1] and run(f"test -e /opt/{NAME}")[0] != 0, r)
+        r = [run(f"LANG={l}.UTF-8 {s} /src/linux/install.sh --help")[1] for l in ("en_US", "ru_RU") for s in ("sh", "bash", "busybox sh")]; ok("в dash, bash и busybox одно и то же", r[0] == r[1] == r[2] != r[3] == r[4] == r[5], r)
+        r = run("LANG=en_US.UTF-8 sh /src/linux/install.sh rollback"); ok("отказ по-английски", r[0] != 0 and r[1] == "ERROR: there is no previous program", r)
         r = run(SH); ok("установка одной командой", r[0] == 0 and "Готово" in r[1], r); print("      ", r[1].replace("\n", "\n       "))
         ok("сервер отвечает", echo() != "")
         who = run(f"stat -c %U /proc/{pid()}; stat -c '%U %a' /var/lib/{NAME}")[1].split(); ok("не root, папка настроек закрыта", who == [NAME, NAME, "700"], who)
@@ -76,9 +86,11 @@ def main():
         was = pid(); same = lambda: pid() == was and echo() != ""
         release("9.0.1", "/ts", "cut"); r = run(SH); ok("обрыв закачки: отказ, прежний сервер не тронут", r[0] != 0 and "SHA256SUMS" in r[1] and same(), r)
         release("9.0.2", "/ts", "sum"); r = run(SH); ok("чужая сумма: отказ, прежний сервер не тронут", r[0] != 0 and same(), r)
+        r = run(en); ok("отказ со значением по-английски", r[0] != 0 and "does not match SHA256SUMS" in r[1] and not cyr(r[1]) and same(), r)
         ok("временных файлов не осталось", run(f"ls -A /opt/{NAME}")[1] == "torrserver", run(f"ls -A /opt/{NAME}"))
         release("9.0.2", "/ts"); r = run(SH); ok("та же версия: ничего не перезапущено", r[0] == 0 and "Уже стоит" in r[1] and same(), r)
-        run(f"head -c 3000 /src/linux/install.sh | sh"); ok("оборванный сценарий ничего не делает", same())
+        r = run(en); ok("та же версия на другом языке: ничего не перезапущено", r[0] == 0 and r[1].splitlines()[-1].startswith("Already installed: TorrBoost ") and same(), r)
+        run(f"head -c 20000 /src/linux/install.sh | sh"); ok("оборванный сценарий ничего не делает", same())
 
         # Обновление: та же программа, но в конце файла метка.
         run("cp /ts /v3; echo новая >> /v3"); release("9.0.3", "/v3")
@@ -99,6 +111,13 @@ def main():
             if sig == "KILL": release("9.0.5", "/ts"); r = run(SH); ok("после обрыва насмерть повтор всё возвращает", r[0] == 0 and "не закончилась" in r[1], r)
             ok(f"обрыв {sig}: прежняя работает", run(f"cmp /ts /opt/{NAME}/torrserver")[0] == 0 and echo() != "" and "мусор" not in run(f"cat /var/lib/{NAME}/torrserver.conf")[1] and run(f"ls -A /opt/{NAME}")[1].split() == ["prev", "torrserver"], run(f"ls -A /opt/{NAME}"))
 
+        # Смена имени программы: файлы torrboost-…, одни и рядом с прежними, --version называет себя TorrBoost.
+        run(r"""printf '#!/bin/sh\n[ "$1" = --version ] && echo TorrBoost 9.1.0 && exit\nexec /ts "$@"\n' > /v5; chmod 755 /v5""")
+        release("9.1.0", "/v5", ours="torrboost"); r = run(SH); ok("новые имена: обновление", r[0] == 0 and "Готово: TorrBoost 9.1.0" in r[1] and run(f"cmp /v5 /opt/{NAME}/torrserver")[0] == 0 and echo() != "", r)
+        release("9.1.1", "/ts"); release("9.1.1", "/v5", ours="torrboost"); r = run(SH); ok("оба имени в выпуске: берёт новое", r[0] == 0 and "Уже стоит: TorrBoost 9.1.0" in r[1], r)
+        release("9.1.2", "/ts"); run("cd /www/download/v9.1.2; sed -i s/linux-amd64/linux-other/ SHA256SUMS"); r = run(SH); ok("нет программы для этой системы: сказано", r[0] != 0 and "нет программы для linux-amd64" in r[1] and echo() != "", r)
+        release("9.1.3", "/ts"); r = run(SH); ok("и обратно на прежние имена", r[0] == 0 and run(f"cmp /ts /opt/{NAME}/torrserver")[0] == 0 and echo() != "", r)
+
         run("mkdir -p /srv/full /empty; touch /srv/full/a; ln -s /etc /srv/link")
         for d in "/etc", "/srv/full", "/srv/link", "/empty", "/srv/../etc", "//etc":
             r = run(f"stat -c %U /etc /srv/full /empty; " + SH.replace(" sh", f" sh -s -- --fuse {d}") + "; echo $?; stat -c %U /etc /srv/full /empty"); ok(f"--fuse {d}: отказ, владелец прежний", "ОШИБКА: --fuse" in r[1] and NAME not in r[1].split("ОШИБКА")[1].replace("/" + NAME, ""), r)
@@ -112,7 +131,7 @@ def main():
         run(f"rm -r /var/lib/{NAME}; busybox killall busybox"); r = run("cd /arch && sh install.sh --local --port 8097"); ok("из архива без сети, свой порт", r[0] == 0 and ":8097" in r[1] and echo(8097) != "", r)
         run("sh /arch/install.sh remove; busybox httpd -p 0.0.0.0:8090 -h /arch"); run(f"rm -r /var/lib/{NAME}")
         r = run("sh /arch/install.sh --local"); ok("порт занят: сказано, что делать", r[0] != 0 and "--port" in r[1] and "8090" in r[1], r)
-        r = run("sh /arch/install.sh --local --port 8097"); ok("повтор с другим портом сразу помогает", r[0] == 0 and echo(8097) != "", r)
+        r = run("sh /arch/install.sh --local --port 8097 --lang en"); print("      ", r[1].replace("\n", "\n       ")); ok("повтор с другим портом сразу помогает, по-английски", r[0] == 0 and "Web page and address for the player: http://" in r[1] and not cyr(r[1]) and echo(8097) != "", r)
         r = run("sh /arch/install.sh --port 99999"); ok("негодный порт: отказ", r[0] != 0 and "65535" in r[1], r)
     finally:
         subprocess.run(["docker", "rm", "-f", BOX], stdout=subprocess.DEVNULL)

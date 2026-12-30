@@ -16,7 +16,7 @@ use ts_contract::Router;
 const ALL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250)), 1900);
 /// Столько ждём ответов; роутерам велено ответить за две секунды.
 const SEARCH: Duration = Duration::from_millis(2500);
-const NAME: &str = "TorrServer Boost";
+const NAME: &str = "TorrBoost";
 /// На столько секунд просим открыть порт: если сервер упадёт, роутер закроет его сам.
 const LEASE: u32 = 3600;
 

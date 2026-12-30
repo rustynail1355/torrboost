@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boost Mini: каких модулей нет, что об этом сказано и что без HTTPS он не запускается, если его просили.
+"""TorrBoost Mini: каких модулей нет, что об этом сказано и что без HTTPS он не запускается, если его просили.
 
 python3 tests/mini.py <программа Mini> [образец настроек Mini]. Сеть не нужна. Просмотр проверяет compare.py, страницу — page.py.
 """
@@ -54,10 +54,10 @@ say("пароль включается со страницы и закрывае
 basic = lambda u, p: {"Authorization": "Basic " + base64.b64encode(f"{u}:{p}".encode()).decode()}
 say("верный пароль пускает, неверный нет", [s.req("GET", "/modules", **basic("a", p))[0] for p in ("b", "c")], [200, 401])
 log = s.stop()
-say("имя в журнале, про обычные модули ни слова", ("TorrServer Boost Mini" in log, "не действует" in log), (True, False))
+say("имя в журнале, про обычные модули ни слова", ("TorrBoost Mini" in log, "не действует" in log), (True, False))
 again = Srv(files={n: open(f"{s.dir}/{n}").read() for n in os.listdir(s.dir) if n.endswith((".json", ".conf"))}); say("после перезапуска пароль тот же", [again.req("GET", "/modules", **h)[0] for h in ({}, basic("a", "b"))], [401, 200]); again.stop()
 s = Srv(files={"torrserver.conf": "", "settings.json": '{"BitTorr": {"DisableDHT": true, "DisableUPNP": true, "RetrackersMode": 0}}'}); log = s.stop(); text = open(s.dir + "/torrserver.conf").read()
-say("пустой файл настроек стал образцом Mini", (len(sys.argv) < 3 or text == open(sys.argv[2]).read(), "Boost Mini" in text, "dlna" in text, "был пуст" in log), (True, True, False, True))
+say("пустой файл настроек стал образцом Mini", (len(sys.argv) < 3 or text == open(sys.argv[2]).read(), "TorrBoost Mini" in text, "dlna" in text, "был пуст" in log), (True, True, False, True))
 s = Srv("", "--httpauth", files={"accs.db": '{"u": "p"}'}); say("--httpauth и accs.db", [s.req("GET", "/modules", **h)[0] for h in ({}, basic("u", "x"), basic("u", "p"))], [401, 401, 200]); s.stop()
 s = Srv("[password]\nuser = f\npassword = g\n"); say("пароль из файла настроек", [s.req("GET", "/modules", **h)[0] for h in ({}, basic("f", "g"))], [401, 200]); s.stop()
 for name, conf, files, up in (("белый список в settings.json", "", {"settings.json": json.dumps({"waf": {"whitelist": ["10.0.0.0/8"]}})}, False), ("белый список в wip.txt", "", {"wip.txt": "# дом\n10.0.0.0/8\n"}, False),

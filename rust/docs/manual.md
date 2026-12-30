@@ -1,4 +1,4 @@
-# TorrServer Boost manual
+# TorrBoost manual
 
 [Русский](manual.ru.md)
 
@@ -12,7 +12,7 @@ The manual inside the program is always from the same version as the server itse
 
 ## The essentials
 
-TorrServer Boost downloads a torrent and passes the film to the player right away. You do not have to wait for the full download. It is [TorrServer](https://github.com/YouROK/TorrServer), written anew in Rust. The addresses and replies are the same, so an app made for TorrServer usually only needs the address of the new server.
+TorrBoost downloads a torrent and passes the film to the player right away. You do not have to wait for the full download. It is [TorrServer](https://github.com/YouROK/TorrServer), written anew in Rust. The addresses and replies are the same, so an app made for TorrServer usually only needs the address of the new server.
 
 | What | Where |
 |---|---|
@@ -33,7 +33,7 @@ Three rules worth knowing right away:
 
 ## Installation
 
-The files are on the [releases](https://github.com/rustynail1355/torrserver-boost/releases) page. In the examples `X.Y.Z` is the version number, put in your own.
+The files are on the [releases](https://github.com/rustynail1355/torrboost/releases) page. In the examples `X.Y.Z` is the version number, put in your own.
 
 | Device | What to download |
 |---|---|
@@ -42,30 +42,29 @@ The files are on the [releases](https://github.com/rustynail1355/torrserver-boos
 | Old 32-bit boards and Linux set-top boxes | `linux-armv7`, archive only, there is no Docker image |
 | Android TV or set-top box | `torrserver-boost-mini-X.Y.Z-android.apk` |
 
-There are two versions: the full one, Boost, and a small one, Boost Mini. If you are not sure which to choose, take the full one. How they differ — [Boost Mini](#boost-mini).
+There are two versions: the full one, TorrBoost, and a small one, TorrBoost Mini. If you are not sure which to choose, take the full one. How they differ — [TorrBoost Mini](#torrboost-mini).
 
 ### Docker
 
 ```
-docker load -i torrserver-boost-X.Y.Z-docker-amd64.tar.gz
-docker run -d --name torrserver --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config torrserver-boost:X.Y.Z-amd64
+docker run -d --name torrserver --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 -p 0.0.0.0:8090:8090 -v torrserver-config:/opt/ts/config ghcr.io/rustynail1355/torrboost
 ```
 
+- Docker picks the image for your CPU itself, Intel/AMD or 64-bit ARM. The small version is `ghcr.io/rustynail1355/torrboost-mini`, a particular number is `ghcr.io/rustynail1355/torrboost:X.Y.Z`, available from 3.3.0 on.
+- No access to the registry: download `torrserver-boost-X.Y.Z-docker-amd64.tar.gz` from the release page, run `docker load -i` with that file and use the image name it prints.
 - Do not remove `0.0.0.0:` before the port. Without it Docker opens the port over IPv6 too, and a stranger from the internet may look like a home device to the server.
 - `-v torrserver-config:/opt/ts/config` keeps the settings and the list of torrents. Without this part they disappear together with the container.
 - Disk cache: add `-v /path/on/computer:/cache` and put `place = disk`, `path = /cache` into the settings. The container user is the one who writes to this folder.
 - Time in the log is GMT. For Moscow add `-e TZ=MSK-3`. The image does not know names like `Europe/Moscow`.
 
-The same with `docker compose`. The `compose.yml` file is in the repository, in the [rust/docker/image](https://github.com/rustynail1355/torrserver-boost/tree/main/rust/docker/image) folder.
+The same with `docker compose`. The `compose.yml` file is in the repository, in the [rust/docker/image](https://github.com/rustynail1355/torrboost/tree/main/rust/docker/image) folder.
 
 ```
-docker load -i torrserver-boost-X.Y.Z-docker-amd64.tar.gz
-docker tag torrserver-boost:X.Y.Z-amd64 torrserver-boost:X.Y.Z
 mkdir -p config cache && sudo chown 1000:1000 config cache
 docker compose up -d
 ```
 
-The `docker tag` command is required: in `compose.yml` the image name has no `-amd64`. So is folder owner 1000: in `compose.yml` the server runs as this user, not as root.
+Folder owner 1000 is required: in `compose.yml` the server runs as this user, not as root.
 
 The `TS_…` variables are in [Launch options and variables](#launch-options-and-variables).
 
@@ -74,7 +73,7 @@ The `TS_…` variables are in [Launch options and variables](#launch-options-and
 One command, systemd is required:
 
 ```
-curl -fsSL https://github.com/rustynail1355/torrserver-boost/releases/latest/download/install.sh | sudo sh
+curl -fsSL https://github.com/rustynail1355/torrboost/releases/latest/download/install.sh | sudo sh
 ```
 
 Without internet: unpack the archive and run `sudo sh install.sh --local` in its folder.
@@ -84,10 +83,11 @@ Without internet: unpack the archive and run `sudo sh install.sh --local` in its
 | `sudo sh install.sh --port 8097` | first install on another port, if 8090 is taken |
 | `sudo sh install.sh --version X.Y.Z` | installs the named version |
 | `sudo sh install.sh --fuse /srv/torrents` | shows torrents as a folder on this computer, needs the `fuse3` package |
+| `sudo sh install.sh --lang en` | messages in English, `--lang ru` in Russian; without it, in the language of the system |
 | `sudo sh install.sh rollback` | brings back the previous program |
 | `sudo sh install.sh remove` | removes the program, settings and torrents stay |
 
-- If you installed with one command from the internet and have no `install.sh` file, download it: `curl -fsSLO https://github.com/rustynail1355/torrserver-boost/releases/latest/download/install.sh`.
+- If you installed with one command from the internet and have no `install.sh` file, download it: `curl -fsSLO https://github.com/rustynail1355/torrboost/releases/latest/download/install.sh`.
 - The service is called `torrserver-boost`: `sudo systemctl status torrserver-boost`, `sudo systemctl restart torrserver-boost`.
 - It runs as its own user and does not see `/home`. Make the cache folder somewhere else and give it to the service: `sudo chown torrserver-boost /mnt/disk/cache`.
 - If you shut the server down with the button on the page or the `/shutdown` address, the service will not come back up by itself. Start it: `sudo systemctl start torrserver-boost`.
@@ -117,7 +117,7 @@ On a real Windows 11, starting and watching were tested, on one computer. The ic
 2. Open the app once: without this Android will not allow autostart. The server starts by itself.
 3. The address for the player is shown on the screen.
 
-- Inside is Boost Mini, so there is no DLNA, search or other modules.
+- Inside is TorrBoost Mini, so there is no DLNA, search or other modules.
 - The port is changed on the same screen. If it is taken, the app offers a free one.
 - After the device is switched on, the server starts by itself, unless you stopped it with the button. If it did not start, look for an autostart permission in the TV settings.
 - With the screen off, the TV may cut the network for apps. Then the server stops answering until the screen is turned on.
@@ -127,7 +127,7 @@ The app is experimental. Tested on one set-top box with Android 14.
 
 ### Build it yourself
 
-You need Linux, Docker and git. In the `rust` folder of the repository: `./build.sh` — programs for all systems, `./build.sh docker` — the image, `./build.sh mini` — the small image. The results appear in the `out` folder. Details in [rust/README.md](https://github.com/rustynail1355/torrserver-boost/blob/main/rust/README.md).
+You need Linux, Docker and git. In the `rust` folder of the repository: `./build.sh` — programs for all systems, `./build.sh docker` — the image, `./build.sh mini` — the small image. The results appear in the `out` folder. Details in [rust/README.md](https://github.com/rustynail1355/torrboost/blob/main/rust/README.md).
 
 ## First start
 
@@ -207,7 +207,7 @@ Checked against the Lampa code and its requests. The app itself was not run with
 
 Install an add-on for TorrServer and enter the server address and port in its settings. It also works without an add-on: open the playlist `http://192.168.1.10:8090/playlistall/all.m3u` in Kodi, it has all the torrents.
 
-The add-ons were only checked against their code. Kodi was not tried with Boost Mini.
+The add-ons were only checked against their code. Kodi was not tried with TorrBoost Mini.
 
 ### An app does not recognise the server
 
@@ -295,7 +295,7 @@ If your provider does not give you a public address, forwarding will not help. I
 
 ## Downloading whole torrents
 
-A film or a season can be downloaded as ordinary files. They play from the disk without the internet, and other programs can see them. This works in Boost Mini too.
+A film or a season can be downloaded as ordinary files. They play from the disk without the internet, and other programs can see them. This works in TorrBoost Mini too.
 
 ### How to turn it on
 
@@ -325,6 +325,7 @@ Without a password anyone on the home network can change this folder and write a
 | to remove it together with the files | “Remove”, then “Delete from disk”. They cannot be brought back |
 
 - “Remove” erases an unfinished file in any case.
+- If the disk with the files is disconnected, “Remove” refuses: they cannot be erased. Connect it, or press “Remove from the list only”, and the files stay on the disk, while downloads from this folder that have not started are paused.
 - Watching comes first. The server downloads and seeds only when whoever is watching has data in reserve. If the “Downloads” tab says that a download is paused or slowed down because someone is watching, it is not a fault: it continues by itself, and the page does not show the time left meanwhile.
 - You can watch while the torrent is still downloading.
 - Deleting a torrent from the “Torrents” list does not cancel the download. Cancel it on the “Downloads” tab.
@@ -348,6 +349,7 @@ How many to download at once, the speed limit and the times are in the [Download
 |---|---|---|
 | “no download folder is set” | the `path` line is empty or has a typo | write the full path |
 | “no folder, is the disk connected?” | the disk was disconnected or the folder was renamed | bring it back, the server continues by itself |
+| “folder … has no started files, is the disk connected?” | the folder is there but empty: the disk is not connected in its place | connect it, the server continues by itself. If you deleted the files yourself, remove those torrents from the list |
 | “not enough space” when adding | the files do not fit together with the queue and the reserve | free some space or tick fewer files |
 | “the disk is running out of space” | less is free than `free` asks for | free some space: it continues when 256 MB more than the reserve is available |
 | “no data, next try in …” | nobody is seeding | wait: the server comes back to it by itself. If it stays that way, find another torrent |
@@ -472,7 +474,7 @@ To turn one on: “Settings” → “Modules” → tick the box. It works at o
 
 If a module did not start, the server keeps working, and the reason is written on the page under the module and in the log. The exception is [https](#https--encryption).
 
-Boost Mini has only `web` and `password`.
+TorrBoost Mini has only `web` and `password`.
 
 ### `web` — web page
 
@@ -865,7 +867,7 @@ A page for developers: `http://192.168.1.10:8090/swagger`. Only the parts that a
 
 ## Updating and going back
 
-The server does not update itself and does not ask about new versions. You can check with a button: “Settings” → “Update” → “Check for a new version”. It then asks the [releases](https://github.com/rustynail1355/torrserver-boost/releases) page on GitHub once.
+The server does not update itself and does not ask about new versions. You can check with a button: “Settings” → “Update” → “Check for a new version”. It then asks the [releases](https://github.com/rustynail1355/torrboost/releases) page on GitHub once.
 
 ### Updating with the button
 
@@ -926,11 +928,11 @@ There is no need to keep the `recent` folder, the `peers.txt` file, the search d
 
 ### How to update and go back by hand
 
-**Docker compose.** Stop and make a copy: `docker compose stop`, `sudo cp -a config config.old`. Load the new image with the same `docker load` and `docker tag` as during [installation](#docker), change its name in `compose.yml` and run `docker compose up -d`. To go back: stop, set the previous image name, restore `viewed.json` from the copy, start.
+**Docker compose.** Stop and make a copy: `docker compose stop`, `sudo cp -a config config.old`. Then run `docker compose pull` and `docker compose up -d`. To go back: stop, write the previous number instead of `latest` in `compose.yml`, restore `viewed.json` from the copy, start.
 
-**Docker run.** Remove the container (`docker rm -f torrserver`) and create it again with the new image and the same `-v torrserver-config:…`. The settings are in the volume and will not be lost.
+**Docker run.** Get the new image: `docker pull ghcr.io/rustynail1355/torrboost`. Remove the container (`docker rm -f torrserver`) and create it again with the new image and the same `-v torrserver-config:…`. The settings are in the volume and will not be lost.
 
-**Linux, service.** Repeat the install command. If the new version did not start, the installer brings back the previous one with its settings by itself. To go back later: `sudo sh install.sh rollback`. This command changes only the program, and the previous settings are in `/opt/torrserver-boost/prev/settings.tar`.
+**Linux, service.** Repeat the install command. If the new version did not start, the installer brings back the previous one with its settings by itself. To go back later: `sudo sh install.sh rollback`. This command changes only the program, and the previous settings are in `/opt/torrserver-boost/prev/settings.tar`. Going back to 3.2.0, change a size in `preload`, such as `200 MB`, to a share, such as `1%`: 3.2.0 does not understand it and fills half of the cache before the film starts.
 
 **Windows and Linux from the archive.** Stop the server (on Windows, “Exit” in the icon menu), copy the settings folder, replace the program. To go back, put the previous file and the copy back.
 
@@ -969,7 +971,7 @@ path  = /cache
 #ahead = 95%           # a hash at the start: the line is off, the default value is shown
 ```
 
-If there is no file, create it yourself or change any setting on the page. A sample with all the lines is [torrserver.conf.example](https://github.com/rustynail1355/torrserver-boost/blob/main/rust/torrserver.conf.example); in Docker it appears by itself.
+If there is no file, create it yourself or change any setting on the page. A sample with all the lines is [torrserver.conf.example](https://github.com/rustynail1355/torrboost/blob/main/rust/torrserver.conf.example); in Docker it appears by itself.
 
 ### What you can write on the right
 
@@ -1193,9 +1195,9 @@ Which part of the cache goes ahead of the playback position. The rest is kept fo
 
 #### `[cache] preload`
 
-On the page: “Fill before start”. Default: `50%`. Allowed: from `0` to `100%`. Takes effect at once when changed on the page.
+On the page: “Fill before start”. Default: `50%`. Allowed: from `0` to `100%` or a size, for example `200 MB`. Takes effect at once when changed on the page.
 
-How much of the cache to fill before playback starts, if an app asks for preloading. Without this line, no more than 32 MB. Your own number works as written: with a 20 GB cache and `50%` you would have to wait for 10 GB, so set `1%`. A half sent by an app does not count as your own number.
+How much of the cache to fill before playback starts, if an app asks for preloading. Without this line, no more than 32 MB. Write a size, `200 MB`, or a share of the cache, `1%`; on the page the unit is chosen next to the number. A size does not change with the cache and never exceeds it. Your own number works as written: with a 20 GB cache and `50%` you would have to wait for 10 GB. Parts of a percent work too: `0.3%` of 45 GB is about 140 MB. TorrServer apps know only whole percents: instead of a size they see its share of the cache, at least 1. A half sent by an app does not count as your own number.
 
 #### `[cache] clear_on_stop`
 
@@ -1207,7 +1209,9 @@ Erase the cache on disk when a torrent closes or the server stops. `no` — a fi
 
 On the page: “Next episode”. Default: `32 MB`. Allowed: `no` or from `0` to `1 GB`. Takes effect at once when changed on the page.
 
-How much of the next episode of the same torrent to download in advance, so that it starts at once. The server begins it when the current episode has a full reserve. It takes no more than an eighth of the cache. If it does not fit, it does not start: it does not work with the default 64 MB, you need 384 MB or more, and 640 MB or more for torrents with 16 MB pieces. It is most useful with a [cache on disk](#memory-or-disk).
+How much of the next episode of the same torrent to download in advance, so that it starts at once. Without this line it works only with a [cache](#memory-or-disk) of 512 MB or more, in memory or on disk alike. Write the line yourself and it works with any cache; `no` turns it off completely.
+
+The server begins the next episode when a minute of the current one is downloaded ahead, or, if the bitrate is unknown or the cache is small, when the cache is full. If less than 30 seconds are left, the current episode comes first again. It takes no more than an eighth of the cache: if not everything fits, it takes what does, first the beginning of the episode, then the end of the file, where the index may be. With a small cache this space is taken from the reserve of the current episode, and a heavy film may stall more often.
 
 ### Download
 
@@ -1679,7 +1683,8 @@ Options are rarely needed: everything is in the file too. An option takes priori
 | `--as-torrserver` | introduce itself as a regular TorrServer |
 | `--reset-settings` | reset the settings and exit |
 | `--manual`, `--manual=ru` | print this manual in English or in Russian and exit |
-| `--version`, `--help` | version, help |
+| `--version` | version |
+| `--help`, `--help=en`, `--help=ru` | help on the options. Without a language it uses the language of the system, or English if there is no translation |
 
 The proxy password and the bot key are better passed in the `TS_PROXYURL` and `TS_TELEGRAM_TOKEN` variables than in options: options are visible in the process list.
 
@@ -1710,7 +1715,7 @@ An unknown variable `TS_…` with the words AUTH, PASS, ALLOW, SSL or HTTPS in i
 
 All texts are in plain text files, no programming is needed. Notepad will do.
 
-1. Take the English file [en.txt](https://github.com/rustynail1355/torrserver-boost/blob/main/rust/lang/en.txt) and name the copy after your language code: `de.txt` for German, `uk.txt` for Ukrainian.
+1. Take the English file [en.txt](https://github.com/rustynail1355/torrboost/blob/main/rust/lang/en.txt) and name the copy after your language code: `de.txt` for German, `uk.txt` for Ukrainian.
 2. In the `[language]` section write the name of the language: `name = Deutsch`.
 3. Translate what is to the right of `=`. Change nothing on the left.
 4. Save it as UTF-8.
@@ -1726,11 +1731,11 @@ What not to translate:
 
 You do not have to translate everything: where a line is missing, the English text is shown. Start with the `[page]` section, it has what people see most.
 
-A file in the `lang` folder changes only the page. The bot, the Windows icon, the Android app and error messages get the language when it becomes part of the program. Send the file to [Issues](https://github.com/rustynail1355/torrserver-boost/issues). More details: [how to translate](https://github.com/rustynail1355/torrserver-boost/blob/main/rust/lang/README.md).
+A file in the `lang` folder changes only the page. The bot, the Windows icon, the Android app and error messages get the language when it becomes part of the program. Send the file to [Issues](https://github.com/rustynail1355/torrboost/issues). More details: [how to translate](https://github.com/rustynail1355/torrboost/blob/main/rust/lang/README.md).
 
 This manual exists only in Russian and English. With any other language the page shows the English one.
 
-## Boost Mini
+## TorrBoost Mini
 
 A small version from the same code: the server, the page, the password and this manual. It downloads films the same way, and the load while watching is the same. It is released as a Docker image and an Android app.
 
@@ -1890,7 +1895,7 @@ The ports outside and inside are different, for example `8097:8090`. Make them t
 
 ### Nothing helped
 
-Write in [Issues](https://github.com/rustynail1355/torrserver-boost/issues), in Russian or English. Include the version, the system, the app or player, what you did, what you saw and the log lines from that time. First remove torrent names, addresses and keys from them.
+Write in [Issues](https://github.com/rustynail1355/torrboost/issues), in Russian or English. Include the version, the system, the app or player, what you did, what you saw and the log lines from that time. First remove torrent names, addresses and keys from them.
 
 ## API for apps
 
@@ -1954,7 +1959,7 @@ curl $S/downloads -H 'Content-Type: application/json' -d '{"action":"remove","ha
 - `move` changes the order, the `to` field is `top`, `up` or `down`. `files` sets the whole new set of numbers. `cancel` closes a torrent that was opened only to choose files.
 - The `now` field says what is happening with a torrent: `loading`, `yields`, `waiting`, `info`, `stalled`, `blocked`, `checking`, `paused`, `seeding`, `seed_waiting`, `done`. Details of one torrent, with peers and trackers: `GET /downloads?hash=HASH`.
 - `add` accepts the `hash` of a torrent from the list or a `link`. Without `files` everything is downloaded.
-- `remove` with `"erase":true` also erases finished files, and they cannot be brought back.
+- `remove` with `"erase":true` also erases finished files, and they cannot be brought back. If the disk is disconnected, the answer is 409 with `"lost":true`; `"forget":true` removes from the list only and leaves the files alone.
 - Sizes are in bytes. An error is a 4xx or 5xx code with the reason in the `error` field: 409 means not possible now, 507 means not enough space.
 
 ### Changing settings
@@ -1995,4 +2000,4 @@ This manual was written from the program code. It works on the test bench, but w
 - WebDAV on Windows and macOS;
 - installing on Linux as a service — only in a container, some of the reset and rollback commands were derived from the code.
 
-If you have tried it yourself, write in [Issues](https://github.com/rustynail1355/torrserver-boost/issues) whether it worked or not.
+If you have tried it yourself, write in [Issues](https://github.com/rustynail1355/torrboost/issues) whether it worked or not.

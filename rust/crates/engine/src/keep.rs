@@ -52,12 +52,13 @@ impl Slot {
         p.into()
     }
 
-    fn create(&self) -> io::Result<()> {
+    fn create(&self) -> io::Result<File> {
         if let Some(d) = self.path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        ts_sys::sparse(&File::options().write(true).create_new(true).open(self.part())?);
-        Ok(())
+        let f = File::options().write(true).create_new(true).open(self.part())?;
+        ts_sys::sparse(&f);
+        Ok(f)
     }
 
     fn at(&self) -> PathBuf {
@@ -390,6 +391,9 @@ impl Keep {
         }
         let (known, mut bits) = self.load()?.unwrap_or_default();
         let known: HashSet<u32> = known.into_iter().collect();
+        // От готового файла отказались — его могли и унести. Смотрим раньше, чем забудем куски, общие с новыми файлами.
+        let old = |p: usize| bits.get(p / 8).is_some_and(|b| b >> (p % 8) & 1 == 1);
+        let gone: Vec<_> = self.gone.iter().filter(|s| !self.pieces(s).all(old)).collect();
         // Файл выбрали только что. Соседние куски могли скачаться раньше, но его части в них нет.
         for p in self.slots.iter().filter(|s| !known.contains(&(s.file as u32))).flat_map(|s| self.pieces(s)) {
             if let Some(b) = bits.get_mut(p / 8) {
@@ -397,6 +401,13 @@ impl Keep {
             }
         }
         let old = |p: usize| bits.get(p / 8).is_some_and(|b| b >> (p % 8) & 1 == 1);
+        // Наши файлы были, а нет ни одного: диск не подключён, хотя папка на его месте есть. Новые легли бы на системный.
+        let ours: Vec<_> = self.slots.iter().chain(gone).filter(|s| known.contains(&(s.file as u32))).collect();
+        if !ours.is_empty() && !ours.iter().any(|s| s.part().exists() || s.path.exists()) {
+            self.fail(KeepTrouble::Missing(ours[0].at()));
+            return Err(ErrorKind::NotFound.into());
+        }
+        let mut made = None;
         for s in &self.slots {
             let (part, done) = (std::fs::metadata(s.part()), std::fs::metadata(&s.path));
             if !known.contains(&(s.file as u32)) {
@@ -410,7 +421,7 @@ impl Keep {
                     return Err(io::Error::other(format!("такой файл уже есть: {}", p.display())));
                 }
                 if part.is_err() {
-                    s.create()?;
+                    made = Some(s.create()?);
                 }
                 continue;
             }
@@ -428,7 +439,7 @@ impl Keep {
                 }
                 Ok(m) if m.len() < need => return Err(io::Error::other(format!("файл короче, чем был: {}", s.at().display()))),
                 Ok(_) => {}
-                Err(_) if need == 0 => s.create()?, // терять нечего
+                Err(_) if need == 0 => made = Some(s.create()?), // терять нечего
                 Err(_) => {
                     self.fail(KeepTrouble::Missing(s.part()));
                     return Err(ErrorKind::NotFound.into());
@@ -451,6 +462,10 @@ impl Keep {
         }
         let edge = |p: usize| !self.edge[p] || self.edge_path(p).exists();
         let v = (0..self.mine.len()).filter(|p| self.mine[*p] && old(*p) && edge(*p)).collect();
+        // Карта может лежать на другом диске: после сбоя питания она есть, а новых файлов нет. Хватит и одного.
+        if let Some(f) = made {
+            let _ = f.sync_all();
+        }
         // С этой записи пропавший файл — беда, а не новая просьба.
         if known != self.slots.iter().map(|s| s.file as u32).collect() {
             self.put(&bits)?;

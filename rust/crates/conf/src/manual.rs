@@ -70,6 +70,8 @@ fn limits(k: &Key, ru: bool) -> String {
                 (r, w) => format!("`{w}`{or}{r}"),
             }
         }
+        Kind::Part if ru => "от `0` до `100%` или размер, например `200 MB`".into(),
+        Kind::Part => "from `0` to `100%` or a size, for example `200 MB`".into(),
         Kind::Yes => words(&["yes", "no"]),
         Kind::Choice(all) => words(all),
         Kind::Path => if ru { "полный путь" } else { "a full path" }.into(),

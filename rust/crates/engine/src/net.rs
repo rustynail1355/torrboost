@@ -217,6 +217,8 @@ pub struct Net {
     leaving: HashMap<Hash, JoinHandle<Option<Old>>>,
     /// Просмотру сейчас ничего не нужно: можно скачивать в файлы.
     idle: bool,
+    /// Запас большой у всех, кто смотрит: начало следующей серии важнее дальних кусков текущей.
+    early: bool,
     tokens: f64,
     /// То же по пределу скачивания в файлы.
     load_tokens: f64,
@@ -360,6 +362,7 @@ impl Net {
             old,
             leaving: HashMap::new(),
             idle: false,
+            early: false,
             tokens: 0.0,
             load_tokens: 0.0,
             turn: 0,
@@ -957,7 +960,13 @@ impl Net {
         // Начинаем при полном запасе, а останавливаемся, когда его осталась половина: иначе метались бы на границе.
         let enough = if self.idle { STOCK / 2.0 } else { STOCK };
         self.idle = !self.w.strain.on() && whole(&self.swarms).all(|s| s.content(enough));
-        each(&mut self.swarms, |s| s.allow_loading(self.idle));
+        // Кэш бывает больше серии, а интернет — чуть быстрее фильма: иначе следующая ждала бы конца текущей.
+        let much = if self.early { STOCK } else { 2.0 * STOCK };
+        self.early = self.idle && whole(&self.swarms).all(|s| s.rich(much));
+        each(&mut self.swarms, |s| {
+            s.allow_loading(self.idle);
+            s.cx.pick.early = self.early;
+        });
         // Место под начало следующей серии — из доли того, кто смотрит, и малой её части.
         let base = level(self.w.set.cache_size, need.clone());
         each(&mut self.swarms, |s| need.extend(s.see_next(base, self.w.set.next_episode)));

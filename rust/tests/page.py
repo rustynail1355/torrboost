@@ -340,6 +340,22 @@ def desktop(br, root, shots):
     pg.click("#o-cache-size", click_count=3); pg.keyboard.type("51"); again(); pg.keyboard.type("2 MB"); ok("перерисовка не мешает печатать", pg.input_value("#o-cache-size") == "512 MB" and not pg.is_visible("#save"), pg.input_value("#o-cache-size"))
     pg.keyboard.press("Tab"); ok("набранное до и после перерисовки — одна правка", "→ 512 MB" in pg.inner_text("#save"), pg.inner_text("#save")); pg.click("[data-a=undo]")
     pg.click("#o-cache-size", click_count=3); pg.keyboard.type("3 GB"); again(); pg.keyboard.press("Tab"); ok("правка, после которой страница перерисовалась, не пропала", "→ 3 GB" in pg.inner_text("#save"), pg.inner_text("#save")); pg.click("[data-a=undo]"); ok("перерисовка: ошибок нет", not pg.errs, pg.errs)
+    # предзагрузка: мегабайты и проценты, кэш здесь 1 ГБ
+    pre = lambda: (pg.input_value("#o-cache-preload"), pg.input_value("#preu")); unit = lambda u: pg.select_option("#preu", u); app = lambda: api.json("POST", "/settings", {"action": "get"})["PreloadCache"]
+    row = ".s:has(#o-cache-preload)"
+    if pg.locator("[data-a='def:cache.preload']").count(): pg.click("[data-a='def:cache.preload']"); save(pg)
+    ok("предзагрузка без своего числа — пустое поле", pre() == ("", "MB") and "32" in pg.get_attribute("#o-cache-preload", "placeholder"), pre())
+    field(pg, "cache.preload", "200"); save(pg); ok("предзагрузка в мегабайтах", "preload = 200 MB" in conf(root) and pre() == ("200", "MB") and app() == 19, (conf(root), pre(), app())); shot(pg, shots, "pc-preload-mb")
+    unit("%"); ok("сохранённое пересчитано в проценты", pre() == ("19.53", "%") and "200 МБ" in pg.inner_text(row), (pre(), pg.inner_text(row))); shot(pg, shots, "pc-preload-percent")
+    unit("MB"); ok("и назад без потерь", pre() == ("200", "MB") and not pg.is_visible("#save"), pre())
+    field(pg, "cache.preload", "50"); ok("после Tab подпись не устарела", pre() == ("50", "MB")); save(pg); unit("%"); ok("после сохранения число уже не «набранное»", pre() == ("4.88", "%"), pre())
+    field(pg, "cache.size", "2 GB"); unit("MB"); ok("кэш сменили — пересчёт от нового", pre() == ("100", "MB"), pre()); pg.click("[data-a=undo]")
+    pg.fill("#o-cache-preload", "7"); pg.click("#preu"); ok("выбор единицы открывается с первого раза", pg.evaluate("document.activeElement.id") == "preu" and "7 MB" in pg.inner_text("#save"), pg.inner_text("#save")); pg.keyboard.press("Escape"); pg.click("[data-a=undo]")
+    pg.fill("#o-cache-preload", "0,3"); pg.focus("#preu"); unit("%"); ok("набранное число остаётся числом", pre() == ("0.3", "%"), pre()); save(pg); ok("доля процента", "preload = 0.3%" in conf(root) and pre() == ("0.3", "%") and app() == 1, (conf(root), pre(), app()))
+    field(pg, "cache.preload", "300"); pg.click("[data-a=save]"); pg.wait_for_selector("#o-cache-preload.bad"); ok("300% не принято", "200 MB" in pg.inner_text(row + " .err"), pg.inner_text(row)); pg.click("[data-a=undo]")
+    unit("MB"); field(pg, "cache.preload", "5000"); ok("больше кэша — сказано", "не больше кэша" in pg.inner_text(row), pg.inner_text(row)); pg.click("[data-a=undo]")
+    unit("%"); field(pg, "cache.preload", "200 MB / 45 GB"); save(pg); ok("формула видна как написана", pg.input_value("#o-cache-preload") == "200 MB / 45 GB" and not pg.locator("#preu").count(), pg.inner_text(row))
+    pg.click("[data-a='def:cache.preload']"); save(pg); ok("предзагрузка сброшена", pre()[0] == "" and "\npreload" not in conf(root), (pre(), conf(root))); ok("предзагрузка: ошибок нет", not pg.errs, pg.errs)
     pg.fill("#q", "dht"); ok("поиск настройки", pg.locator("#out .s").count() == 1); pg.fill("#q", "")
     pg.check("#hints")
     while pg.locator(".gh[aria-expanded=false]").count(): pg.locator(".gh[aria-expanded=false]").first.click()

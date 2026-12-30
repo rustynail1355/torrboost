@@ -1,7 +1,7 @@
 //! Значок рядом с часами Windows: открыть страницу, остановить и запустить сервер, автозапуск, выход. Появляется
 //! вместо чёрного окна, если программу запустили двойным щелчком или с ключом `--tray`.
 
-use crate::version::NAME;
+use crate::version::{NAME, OLD_NAME};
 use crate::{Exit, log};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::*};
@@ -95,6 +95,10 @@ pub fn complain(e: &str) {
     }
 }
 
+/// Имя записи автозапуска не меняем вместе с именем программы: у тех, кто его уже включил, появилась бы вторая запись, и
+/// при входе в Windows программа запускалась бы дважды. Диспетчер задач показывает имя из самого файла.
+const AUTOSTART: &str = OLD_NAME;
+
 /// Команда для автозапуска. Папка — полным путём: при входе в Windows текущая папка другая.
 fn command(exe: &Path, dir: &Path) -> Option<String> {
     let (exe, dir) = (exe.to_str()?, dir.to_str()?);
@@ -144,7 +148,7 @@ pub fn show(dir: &Path, plain: bool, tx: &Sender<Exit>) -> Result<Option<Icon>, 
     let shared = Arc::new(Shared { now: Mutex::new(Now::Busy), rest: AtomicBool::new(false), page: AtomicBool::new(false) });
     let lang = ts_lang::pick(&tray::language());
     let (s, c) = (shared.clone(), command.clone());
-    let look = move || view(&s.now().clone(), lang, tray::autostart(NAME, &c));
+    let look = move || view(&s.now().clone(), lang, tray::autostart(AUTOSTART, &c));
     let (s, tx) = (shared.clone(), tx.clone());
     let act = move |id| match id {
         PAGE => {
@@ -180,11 +184,11 @@ pub fn show(dir: &Path, plain: bool, tx: &Sender<Exit>) -> Result<Option<Icon>, 
 
 /// Включает или выключает автозапуск.
 fn switch(command: &str, plain: bool, lang: &str) -> Result<(), String> {
-    let on = !tray::autostart(NAME, command);
+    let on = !tray::autostart(AUTOSTART, command);
     if on && !plain {
         return Err(say(lang, "keys").into());
     }
-    tray::set_autostart(NAME, on.then_some(command)).map_err(|e| ts_lang::error(lang, &e.to_string()))?;
+    tray::set_autostart(AUTOSTART, on.then_some(command)).map_err(|e| ts_lang::error(lang, &e.to_string()))?;
     log!("Запуск при входе в Windows {}", if on { "включён" } else { "выключен" });
     Ok(())
 }
@@ -222,6 +226,12 @@ impl Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Другое имя — вторая запись автозапуска у тех, кто включил его в 3.2.0.
+    #[test]
+    fn autostart_keeps_its_name() {
+        assert!(["TorrServer Boost", "TorrServer Boost Mini"].contains(&AUTOSTART));
+    }
 
     #[test]
     fn autostart_command() {

@@ -273,12 +273,14 @@ impl Config {
             sent.extend(now.get(*k).map(|v| (k.to_string(), v.clone())));
         }
         let sent = old::complete(sent)?;
+        // Доля, в которую мы сами перевели размер из файла: вернулась такой же — её не меняли, даже если кэш другой.
+        let ours = |k: &str| k == values::PRELOAD_FIELD && values::by_size(&s.live).is_some() && !s.temp.contains_key(k);
         let (mut keep, mut temp) = (sent.clone(), Old::new());
         for (k, v) in &sent {
             let by_file = governed.contains(&k.as_str());
             if silent.contains(&k.as_str()) {
                 temp.extend(s.temp.get(k).map(|was| (k.clone(), was.clone())));
-            } else if by_file && file.get(k) != Some(v) {
+            } else if by_file && (if ours(k) { now.get(k) } else { file.get(k) }) != Some(v) {
                 temp.insert(k.clone(), v.clone());
             }
             // Второе условие — кэш, урезанный по памяти: приложение вернуло то, что прочитало.

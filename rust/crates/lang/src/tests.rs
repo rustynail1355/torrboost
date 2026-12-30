@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 
 const LANG: &str = "../../lang";
 const HIDDEN: &str = "not-shown.txt";
-/// Подсказка `--help` меняется с каждым ключом, целиком её не сверяем.
-const HELP: &str = "Ключи — как у TorrServer";
 
 fn read(p: impl AsRef<Path>) -> String {
     let p = p.as_ref();
@@ -94,7 +92,7 @@ fn page_has_no_words_of_its_own() {
             let shown = s.split('>').skip(1).map(|p| p.split('<').next().unwrap());
             let label = ["title=\"", "placeholder=\"", "aria-label=\"", "alt=\""];
             let label = label.iter().filter_map(|l| Some(s.split_once(l)?.1.split('"').next().unwrap()));
-            let word = |t: &str| t.split(|c: char| !c.is_alphabetic()).any(|w| w.len() > 3) && !t.starts_with("TorrServer Boost");
+            let word = |t: &str| t.split(|c: char| !c.is_alphabetic()).any(|w| w.len() > 3) && !t.starts_with("TorrBoost");
             // `msg('Saved successfully')`: слова подряд без знаков разметки и кода.
             let words: Vec<_> = s.split(' ').collect();
             let phrase = words.len() > 1
@@ -227,7 +225,6 @@ fn errors_are_translated() {
     for f in files.iter().filter(|f| !f.starts_with("../lang")) {
         for (line, s) in rust_strings(&read(f)) {
             let one = s.trim().replace('\n', "\\n");
-            let one = if one.starts_with(HELP) { HELP.into() } else { one };
             if hidden.contains(one.as_str()) {
                 // Одно слово бывает и в журнале, и в ошибке.
                 used.extend(known(&one).map(|(k, _)| k));
@@ -313,4 +310,61 @@ fn places_and_languages() {
     assert_eq!(bad, [2, 8]);
     let want = serde_json::json!({"_": "Deutsch", "add": "a = b\nc", "units": ["", "KB"], "s": {"server.port": ["", "h"]}});
     assert_eq!(file::page(&l), want);
+}
+
+const INSTALLER: &str = "../../linux/install.sh";
+const FROM: &str = "# >>> Тексты";
+const TO: &str = "# <<<\n";
+
+/// Тексты установщика для `sh`. Он приходит одним файлом через `curl | sudo sh`, и взять их рядом ему негде.
+fn for_shell() -> String {
+    let own = |code: &str| {
+        let all = texts(code).into_iter();
+        all.filter_map(|(k, t)| Some((k.strip_prefix("install/")?.to_string(), t))).collect::<BTreeMap<_, _>>()
+    };
+    let mut out =
+        format!("{FROM} из lang/*.txt, раздел [install]. Правьте там, сюда их переносит LANG_FIX=1 cargo test -p ts-lang installer\n");
+    let codes: Vec<_> = NAMES.iter().map(|(c, _)| *c).collect();
+    out += &format!("LANGS='{}'\ntext() {{ # имя строки; ответ — в $T\n  case $lang/$1 in\n", codes.join(" "));
+    // Английский последним и под звёздочкой: он же вместо непереведённого.
+    for (code, before) in codes.iter().filter(|c| **c != "en").map(|c| (*c, *c)).chain([("en", "*")]) {
+        for (k, t) in own(code) {
+            assert!(k.bytes().all(|b| b.is_ascii_lowercase() || b"._".contains(&b)), "[install] {k}: имя из латинских букв, точки и _");
+            out += &format!("    {before}/{k}) T='{}' ;;\n", t.replace('\'', r"'\''"));
+        }
+    }
+    out + "    *) T=$1 ;;\n  esac\n}\n" + TO
+}
+
+#[test]
+fn installer_has_the_same_texts() {
+    let src = read(INSTALLER);
+    let (before, rest) = src.split_once(FROM).unwrap();
+    let (_, after) = rest.split_once(TO).unwrap();
+    let want = format!("{before}{}{after}", for_shell());
+    if std::env::var_os("LANG_FIX").is_some() {
+        return std::fs::write(INSTALLER, want).unwrap();
+    }
+    assert!(src == want, "тексты в linux/install.sh не те, что в lang: LANG_FIX=1 cargo test -p ts-lang installer");
+    // Слова мимо lang и имена, которых там нет.
+    let (code, en) = (format!("{before}{after}"), texts("en"));
+    let mut used = BTreeSet::new();
+    for (i, l) in code.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with('#')) {
+        let (l, at) = (l.split(" # ").next().unwrap(), format!("install.sh, строка {} без учёта текстов", i + 1));
+        assert!(!cyrillic(l), "{at}: слова мимо lang: {l}");
+        for call in ["say ", "die ", "fill ", "text "] {
+            for (from, _) in l.match_indices(call).filter(|(i, _)| *i == 0 || l[..*i].ends_with([' ', ';', '{'])) {
+                let rest = &l[from + call.len()..];
+                if rest.starts_with("\"$@\"") || rest.starts_with("\"$1\"") {
+                    continue;
+                }
+                let key = rest.split([' ', ';', ')']).next().unwrap();
+                let text = en.get(&format!("install/{key}")).unwrap_or_else(|| panic!("{at}: {key} нет в lang/en.txt"));
+                assert_eq!(text.contains("{1}"), rest[key.len()..].starts_with(" \""), "{at}: {key}: значение и {{1}} расходятся");
+                used.insert(format!("install/{key}"));
+            }
+        }
+    }
+    let old: Vec<_> = en.keys().filter(|k| k.starts_with("install/") && !used.contains(*k)).collect();
+    assert!(old.is_empty(), "в [install] лишнее, установщик такого не говорит: {old:?}");
 }

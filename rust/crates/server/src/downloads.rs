@@ -42,6 +42,8 @@ const PATIENCE: Duration = Duration::from_secs(1800);
 const EDGES: &str = ".torrserver";
 /// Начало отказа, дальше — путь: странице его отдаём отдельным полем `exists`.
 const EXISTS: &str = "такой файл уже есть: ";
+/// Так же, поле `lost`: стереть нельзя, можно только забыть.
+const LOST: &str = "файлов нет на месте";
 
 /// Имя файла без «.part», байты; глубина папок.
 const NAME_MAX: usize = 250;
@@ -157,6 +159,8 @@ struct Live {
     useful: u64,
     /// Качать нельзя, пока у просмотра нет запаса.
     yields: bool,
+    /// Ещё не начата, а папка на вид без диска: см. [`blind`].
+    blind: bool,
     /// Чем мешает просмотр, словом для [`Record::now`], и когда это видели в последний раз.
     film: Option<(&'static str, Instant)>,
     /// С какого времени фильм забирает заметную часть канала.
@@ -214,23 +218,65 @@ impl Record {
         if self.part { format!("{}.part", path.display()).into() } else { path }
     }
 
+    /// Мы что-то завели на диске.
+    fn made(&self) -> bool {
+        self.files.iter().chain(self.gone.iter().map(|g| &g.file)).any(|f| f.begun || f.ours)
+    }
+
+    /// Есть начатый и не докачанный файл. Его, в отличие от готового, человек вряд ли унёс.
+    fn unfinished(&self) -> bool {
+        self.queued() && self.files.iter().chain(self.gone.iter().map(|g| &g.file)).any(|f| f.begun && !f.ours)
+    }
+
+    /// Ещё ничего не завела на диске.
+    fn fresh(&self) -> bool {
+        self.queued() && !self.made()
+    }
+
+    /// Наши файлы были, а сейчас нет ни одного: диск не подключён, даже если папка на его месте есть.
+    fn lost(&self) -> bool {
+        // Сначала начатый: докачанный файл в это время может получать готовое имя.
+        let there = |f: &File| self.begun(f).exists() || self.folder.join(&f.path).exists();
+        self.made() && !self.files.iter().chain(self.gone.iter().map(|g| &g.file)).any(there)
+    }
+
     /// Стирает файл, только если он наш: файл с таким же именем человек мог положить сам. `known` — известно, готов ли он.
-    fn wipe(&self, f: &File, erase: bool, known: bool) {
+    /// Возвращает тот, что стереть не вышло.
+    fn wipe(&self, f: &File, erase: bool, known: bool) -> Option<PathBuf> {
+        let mut stays = None;
+        let mut rm = |p: &Path| {
+            if let Err(e) = std::fs::remove_file(p)
+                && e.kind() != ErrorKind::NotFound
+                && p.exists()
+            {
+                crate::log!("ОШИБКА: файл {} не стёрт: {e}", p.display());
+                stays = Some(p.to_path_buf());
+            }
+        };
         let len = |p: &Path| std::fs::metadata(p).ok().map(|m| m.len());
         let (path, begun) = (self.folder.join(&f.path), self.begun(f));
         // Без пометки готовый файл от начатого по имени не отличить: не знаем — оставляем.
         let ours = if self.part { f.begun } else { f.begun && !f.ours && (known || len(&begun) != Some(f.len)) };
         if ours || len(&begun) == Some(0) {
-            let _ = std::fs::remove_file(begun);
+            rm(&begun);
         }
         if erase && f.ours && len(&path) == Some(f.len) {
-            let _ = std::fs::remove_file(&path);
+            rm(&path);
         }
         // Пустые папки раздачи; саму папку скачивания не трогаем.
         for up in path.ancestors().skip(1).take_while(|p| *p != self.folder) {
             if std::fs::remove_dir(up).is_err() {
                 break;
             }
+        }
+        stays
+    }
+
+    /// Докачанную сразу раздаём. Не знаем, цела ли она, — в очередь: окажется целой, `tick` её оттуда уберёт. Наоборот нельзя:
+    /// без диска срок раздачи вышел бы, и испорченная стала бы скачанной.
+    fn resume(&mut self) {
+        if self.state == State::Paused {
+            self.state = if self.done > 0 && self.whole() { State::Seed } else { State::Queue }
         }
     }
 
@@ -341,6 +387,22 @@ fn share(l: &[Record], active: usize, now: Instant) -> Vec<Turn> {
         out[i] = Turn::Probe;
     }
     out
+}
+
+/// Какие раздачи начинать нельзя: в их папке качали другую и не докачали, а сейчас там нет ни одного нашего файла. На это
+/// место ещё не подключили диск, и новые файлы легли бы на системный.
+fn blind(l: &[Record]) -> Vec<bool> {
+    let near = |r: &Record| l.iter().filter(|o| o.folder == r.folder && o.made()).collect::<Vec<_>>();
+    let gone = |v: Vec<&Record>| v.iter().any(|o| o.unfinished()) && v.iter().all(|o| o.lost());
+    l.iter().map(|r| r.fresh() && gone(near(r))).collect()
+}
+
+/// Заново отмечает такие раздачи. Ту, что на паузе, не трогаем, пока её не продолжат: файлы ей не нужны. `true` — что-то
+/// изменилось.
+fn mark(l: &mut [Record]) -> bool {
+    let mut none = blind(l);
+    none.iter_mut().zip(&*l).for_each(|(b, r)| *b |= r.live.blind && r.state == State::Paused && r.fresh());
+    l.iter_mut().zip(none).fold(false, |was, (r, b)| std::mem::replace(&mut r.live.blind, b) != b || was)
 }
 
 /// Кому раздавать, не больше `seeds` сразу: сначала тем, кто уже начал.
@@ -462,6 +524,9 @@ impl Downloads {
                 vec![]
             }
         };
+        // Сам диск здесь не трогаем: сетевая папка могла бы задержать запуск. Подключён ли он, скажет первый `tick`.
+        let mut list = list;
+        list.iter_mut().for_each(|r| r.live.blind = r.fresh());
         let known: Arc<Mutex<HashMap<_, _>>> = Arc::default();
         let d = Downloads { lib: lib.clone(), conf, dir: dir.into(), list: Mutex::new(list), known: known.clone(), unread };
         d.learn(&lock(&d.list));
@@ -499,8 +564,11 @@ impl Downloads {
     }
 
     fn learn(&self, l: &[Record]) {
-        *lock(&self.known) =
-            l.iter().filter(|r| !r.files.is_empty()).filter_map(|r| Some((r.id().filter(|_| self.may(r))?, r.keep(&self.dir)))).collect();
+        *lock(&self.known) = l
+            .iter()
+            .filter(|r| !r.files.is_empty() && !r.live.blind)
+            .filter_map(|r| Some((r.id().filter(|_| self.may(r))?, r.keep(&self.dir))))
+            .collect();
     }
 
     fn save(&self, l: &[Record]) -> std::io::Result<()> {
@@ -536,6 +604,9 @@ impl Downloads {
         let was: Vec<_> = l.iter().map(|r| ((r.state, files(r)), r.up)).collect();
         if on {
             self.describe(&mut l, &*engine);
+        }
+        if on && mark(&mut l) {
+            self.learn(&l);
         }
         let now = Instant::now();
         let turns = share(&l, many(conf.num("download.active")), now);
@@ -640,11 +711,18 @@ impl Downloads {
             if !r.folder.is_dir() {
                 return r.stop("no_folder", format!("папки {} нет, диск не подключён?", r.folder.display()), RETRY);
             }
+            if r.live.blind {
+                return r.stop("no_folder", format!("в папке {} нет начатых файлов, диск не подключён?", r.folder.display()), RETRY);
+            }
             let free = ts_sys::free(&r.folder);
             let need = conf.num("download.free") as u64;
             // Стояли из-за места — ждём, пока его станет чуть больше, чем нужно.
             let need = if r.live.why.as_ref().is_some_and(|w| w.0 == "no_space") { need + SLACK } else { need };
-            if r.state == State::Queue && r.gone.is_empty() && !r.whole() && free.is_some_and(|f| f < need) {
+            let tight = r.state == State::Queue && r.gone.is_empty() && free.is_some_and(|f| f < need);
+            if tight && r.live.have.is_empty() && !r.files.is_empty() {
+                self.look(r, None);
+            }
+            if tight && !r.whole() {
                 self.set(r, engine, h, Load::Off);
                 return r.stop("no_space", "на диске кончается место".into(), Duration::from_secs(5));
             }
@@ -661,6 +739,15 @@ impl Downloads {
             if !r.files.is_empty() && r.live.have.is_empty() && r.live.looked.is_none_or(|t| t.elapsed() >= LOOK) {
                 r.live.looked = Some(Instant::now());
                 self.look(r, None);
+                let l = &r.live;
+                // Файл той же длины и на месте, а в карте кусков не хватает: проверка нашла порчу, но докачать не успели.
+                let whole = |f: &File| std::fs::metadata(r.folder.join(&f.path)).is_ok_and(|m| m.len() == f.len);
+                let spoiled = r.files.iter().zip(&l.have).any(|(f, h)| f.ours && h.0 < f.len && whole(f));
+                match r.state {
+                    State::Queue if r.done > 0 && r.whole() => r.state = State::Seed,
+                    State::Seed | State::Done if spoiled => r.state = State::Queue,
+                    _ => {}
+                }
             }
             return;
         }
@@ -685,6 +772,7 @@ impl Downloads {
         let Some(k) = kept.filter(|k| k.ids.iter().eq(r.files.iter().map(|f| &f.id))) else {
             r.live.mode = None;
             if r.folder.is_dir()
+                && !r.live.blind
                 && self.may(r)
                 && let Err(e) = engine.keep(h, &r.keep(&self.dir))
                 && active
@@ -791,25 +879,19 @@ impl Downloads {
                     return;
                 }
                 let Some(disk) = description(&at("info"), h).and_then(|i| ts_engine::on_disk(&at("map"), &i)) else { return };
+                for f in &mut r.files {
+                    f.begun |= disk.iter().any(|d| d.0 == f.id); // в карте только наши файлы
+                }
+                if r.queued() && r.lost() {
+                    return;
+                }
                 let len = |p: PathBuf| std::fs::metadata(p).map(|m| m.len()).ok();
-                let one = |f: &mut File| {
+                let one = |f: &File| {
                     let Some((_, n)) = disk.iter().find(|d| d.0 == f.id) else { return (0, false) };
-                    f.begun = true; // в карте только наши файлы
                     let ready = *n == f.len && len(r.folder.join(&f.path)) == Some(f.len);
                     (if ready || len(r.begun(f)).is_some() { *n } else { 0 }, ready)
                 };
-                // Папка есть, а ни одного начатого файла в ней нет: на это место ещё не подключили диск.
-                let begun: Vec<_> = r.files.iter().filter(|f| disk.iter().any(|d| d.0 == f.id && d.1 > 0)).collect();
-                if r.queued()
-                    && !begun.is_empty()
-                    && begun.iter().all(|f| len(r.folder.join(&f.path)).or_else(|| len(r.begun(f))).is_none())
-                {
-                    return;
-                }
-                let mut files = r.files.clone();
-                let have = files.iter_mut().map(one).collect();
-                r.files = files;
-                have
+                r.files.iter().map(one).collect()
             }
         };
         for (f, (_, ready)) in r.files.iter_mut().zip(&have) {
@@ -878,10 +960,12 @@ impl Downloads {
                 return Err((409, format!("такой файл уже скачивается с раздачей «{title}»: {}", full.display())));
             }
             // Чужое не перезаписываем: такой же фильм мог лежать там и раньше.
-            let part = std::fs::metadata(format!("{}.part", full.display())).is_ok_and(|m| m.len() > 0);
+            let part = PathBuf::from(format!("{}.part", full.display()));
+            let begun = std::fs::metadata(&part).is_ok_and(|m| m.len() > 0);
             // Без пометки пустой файл — наш: питание пропало раньше, чем о нём записано.
-            if part || std::fs::metadata(&full).is_ok_and(|m| r.part || !m.is_file() || m.len() > 0) {
-                return Err((409, format!("{EXISTS}{}", full.display())));
+            let ready = std::fs::metadata(&full).is_ok_and(|m| r.part || !m.is_file() || m.len() > 0);
+            if ready || begun {
+                return Err((409, format!("{EXISTS}{}", if ready { full } else { part }.display())));
             }
             new += f.len;
             r.files.push(File { id, path, len: f.len, begun: false, ours: false });
@@ -919,6 +1003,7 @@ impl Downloads {
         }
         self.save(&now).map_err(|e| (500, format!("не записано: {e}")))?;
         *l = now;
+        mark(l);
         self.learn(l);
         Ok(())
     }
@@ -967,6 +1052,10 @@ impl Downloads {
         let info = description(&self.dir.join(format!("{}.info", r.name())), h).ok_or((500, "описание раздачи потерялось".to_string()))?;
         let files = ts_engine::files(&info).ok_or((500, "описание раздачи не разобрать".to_string()))?;
         self.look(&mut r, self.lib.engine().ok().map(|e| &**e));
+        // Без диска снятое не стереть, а новое легло бы на системный.
+        if (erase || r.unfinished()) && r.lost() {
+            return Err((409, format!("в папке {} нет начатых файлов, диск не подключён?", r.folder.display())));
+        }
         let have = std::mem::take(&mut r.live.have);
         let was = std::mem::take(&mut r.files).into_iter().enumerate();
         for (n, mut f) in was {
@@ -975,7 +1064,7 @@ impl Downloads {
             if ids.contains(&f.id) {
                 r.files.push(f);
                 r.live.have.extend(had);
-            } else {
+            } else if !r.live.blind || f.begun || f.ours {
                 // Не знаем, готов ли он, а по имени не видно — не сотрём.
                 f.begun &= r.part || had.is_some();
                 r.gone.push(Gone { file: f, erase });
@@ -1026,10 +1115,22 @@ impl Downloads {
     }
 
     /// Убирает из списка. Недокачанное стирается всегда: без записи о нём оно бесполезно; готовые файлы — только по `erase`.
-    fn remove(&self, h: Hash, erase: bool) -> Result<(), Fail> {
+    /// Диск не подключён, а стирать есть что — отказ; с `forget` забываем о раздаче, а файлов не трогаем. Возвращает файл,
+    /// который стереть не вышло.
+    fn remove(&self, h: Hash, erase: bool, forget: bool) -> Result<Option<PathBuf>, Fail> {
         let mut l = lock(&self.list);
         let i = l.iter().position(|r| r.id() == Some(h)).ok_or((404, "такого скачивания нет".to_string()))?;
         self.look(&mut l[i], self.lib.engine().ok().map(|e| &**e));
+        let wipes = erase || !l[i].gone.is_empty() || l[i].files.iter().any(|f| f.begun && !f.ours);
+        if !forget && wipes && l[i].lost() {
+            return Err((409, format!("файлов нет на месте, диск не подключён? Стереть их нельзя: {}", l[i].folder.display())));
+        }
+        // Без этой записи не узнать, что диска нет: остальные, ещё не начатые, продолжит человек.
+        let none = if forget && l[i].lost() { blind(&l) } else { vec![] };
+        l.iter_mut().zip(none).filter(|(r, b)| *b && r.state == State::Queue).for_each(|(r, _)| {
+            r.state = State::Paused;
+            (r.live.why, r.live.again) = (None, None);
+        });
         let r = l.remove(i);
         if let Err(e) = self.save(&l) {
             l.insert(i, r);
@@ -1037,20 +1138,25 @@ impl Downloads {
         }
         self.learn(&l);
         let _ = self.lib.close(h, false);
-        for (i, f) in r.files.iter().enumerate() {
-            let f = File { ours: f.ours || r.live.have.get(i).is_some_and(|h| h.1), ..f.clone() };
-            r.wipe(&f, erase, !r.live.have.is_empty());
+        let mut stays = None;
+        if !forget {
+            for (i, f) in r.files.iter().enumerate() {
+                let f = File { ours: f.ours || r.live.have.get(i).is_some_and(|h| h.1), ..f.clone() };
+                stays = stays.or(r.wipe(&f, erase, !r.live.have.is_empty()));
+            }
+            for g in &r.gone {
+                stays = stays.or(r.wipe(&g.file, erase || g.erase, false));
+            }
+            for f in std::fs::read_dir(r.edges()).into_iter().flatten().flatten() {
+                let _ = std::fs::remove_file(f.path());
+            }
+            let _ = std::fs::remove_dir(r.edges());
+            let _ = std::fs::remove_dir(r.folder.join(EDGES));
         }
-        r.gone.iter().for_each(|g| r.wipe(&g.file, erase || g.erase, false));
-        for f in std::fs::read_dir(r.edges()).into_iter().flatten().flatten() {
-            let _ = std::fs::remove_file(f.path());
-        }
-        let _ = std::fs::remove_dir(r.edges());
-        let _ = std::fs::remove_dir(r.folder.join(EDGES));
         for ext in ["map", "info"] {
             let _ = std::fs::remove_file(self.dir.join(format!("{}.{ext}", r.name())));
         }
-        Ok(())
+        Ok(stays)
     }
 
     fn show(&self) -> Value {
@@ -1118,7 +1224,8 @@ fn row(l: &[Record], i: usize) -> Value {
 
 /// `GET /downloads` — список, с `?hash=…` — одно скачивание подробно. `POST` — `{"action": …, "hash": …}`: `add` (вместо хеша
 /// может быть `link`; `files` — номера файлов, без них все), `files` (новый набор `files`), `move` (`to`: `top`, `up`, `down`),
-/// `pause`, `resume`, `check`, `remove`, `cancel`. У `files` бывает `was` — прежний набор, каким его видит страница. У `remove` и `files` `erase` стирает и готовое.
+/// `pause`, `resume`, `check`, `remove`, `cancel`. У `files` бывает `was` — прежний набор, каким его видит страница. У `remove` и `files`
+/// `erase` стирает и готовое; у `remove` `forget` убирает только из списка, файлов не трогая.
 pub fn handle(app: &App, r: &mut Request) -> Result<Response, Response> {
     let show = || json(&app.downloads.show()).with("Cache-Control", "no-store");
     // И список: в нём полные пути.
@@ -1137,6 +1244,7 @@ pub fn handle(app: &App, r: &mut Request) -> Result<Response, Response> {
     let d = &app.downloads;
     let failed = |(code, m): Fail| match m.strip_prefix(EXISTS) {
         Some(file) => Response::json(code, js!({ "error": m, "exists": file }).to_string()),
+        None if m.starts_with(LOST) => Response::json(code, js!({ "error": m, "lost": true }).to_string()),
         None => error(code, &m),
     };
     let action = q.text("action")?;
@@ -1179,13 +1287,7 @@ pub fn handle(app: &App, r: &mut Request) -> Result<Response, Response> {
                 r.state = State::Paused
             }
         }),
-        // Докачанную сразу раздаём; если в ней чего-то нет, `tick` вернёт её в очередь.
-        "resume" => d.change(hash, |r| {
-            if r.state == State::Paused {
-                let whole = r.live.have.is_empty() || r.whole();
-                r.state = if r.done > 0 && whole { State::Seed } else { State::Queue }
-            }
-        }),
+        "resume" => d.change(hash, Record::resume),
         "check" => d.change(hash, |r| {
             if !r.files.is_empty() {
                 r.live.check = Check::Asked
@@ -1198,7 +1300,10 @@ pub fn handle(app: &App, r: &mut Request) -> Result<Response, Response> {
                 app.mods.emit(Event::TorrentClosed(hash))
             }
         }),
-        "remove" => d.remove(hash, q.flag("erase")?).inspect(|_| app.mods.emit(Event::TorrentClosed(hash))),
+        "remove" => d
+            .remove(hash, q.flag("erase")?, q.flag("forget")?)
+            .inspect(|_| app.mods.emit(Event::TorrentClosed(hash)))
+            .and_then(|stays| stays.map_or(Ok(()), |p| Err((500, format!("убрано из списка, но файл не стёрт: {}", p.display()))))),
         a => return Err(error(400, &format!("unknown action: {a:?}"))),
     }
     .map_err(failed)?;
@@ -1520,6 +1625,10 @@ mod tests {
             f(&mut lock(&self.d.list)[0])
         }
 
+        fn h_of(&self, i: usize) -> Hash {
+            lock(&self.d.list)[i].id().unwrap()
+        }
+
         fn now(&self) -> &'static str {
             self.first(|r| r.now())
         }
@@ -1750,9 +1859,9 @@ mod tests {
                 s.d.pick(s.h, &[2], None, false).unwrap();
                 s.ticks(3);
                 assert!(a.exists() && b.exists(), "{how}");
-                s.d.remove(s.h, false).unwrap();
+                s.d.remove(s.h, false, false).unwrap();
             } else {
-                s.d.remove(s.h, false).unwrap();
+                s.d.remove(s.h, false, false).unwrap();
             }
             assert!(a.exists() && !b.exists(), "{how}");
         }
@@ -1770,5 +1879,305 @@ mod tests {
         s.ticks(3);
         assert!(lock(&s.e.0).seen.contains("a.mkv"));
         assert_eq!((s.now(), s.first(|r| r.title.clone())), ("loading", "film".into()));
+    }
+
+    /// Диск отключили; `empty` — на его месте осталась пустая папка.
+    fn unplug(s: &Stand, empty: bool) {
+        std::fs::rename(s.root.join("films"), s.root.join("away")).unwrap();
+        if empty {
+            std::fs::create_dir(s.root.join("films")).unwrap();
+        }
+    }
+
+    fn plug(s: &Stand) {
+        let _ = std::fs::remove_dir_all(s.root.join("films"));
+        std::fs::rename(s.root.join("away"), s.root.join("films")).unwrap();
+    }
+
+    /// Другая раздача, из одного файла `other`.
+    fn other() -> Source {
+        let text = format!("d4:infod6:lengthi{LEN}e4:name5:other12:piece lengthi{LEN}e6:pieces20:{}ee", "y".repeat(20));
+        ts_engine::torrent_file(text.as_bytes()).unwrap()
+    }
+
+    /// Диск отключён, стереть нечего и негде: «готово» было бы неправдой.
+    #[test]
+    fn nothing_is_removed_without_its_disk() {
+        for (n, (empty, erase)) in [(false, false), (true, false), (false, true), (true, true)].into_iter().enumerate() {
+            let mut s = Stand::loading(&format!("unplugged{n}"));
+            let (a, b) = (s.file(0), s.file(1));
+            fill(&a);
+            // При `erase` файлы готовые, без него — один начат.
+            s.kept(|k| k.files = vec![(LEN, true), if erase { (LEN, true) } else { (5, false) }]);
+            fill(&b);
+            s.ticks(1);
+            s.d.change(s.h, |r| r.state = State::Paused).unwrap();
+            s.restart([true, erase]);
+            unplug(&s, empty);
+            s.ticks(1);
+            let r = s.d.remove(s.h, erase, false);
+            assert_eq!(r.as_ref().err().map(|e| e.0), Some(409), "{empty} {erase} {r:?}");
+            assert_eq!(lock(&s.d.list).len(), 1, "запись на месте");
+            plug(&s);
+            s.d.remove(s.h, erase, false).unwrap();
+            assert!(a.exists() != erase && !b.exists(), "{empty} {erase}");
+        }
+        // Диск не вернётся: из списка убрать можно, файлов не трогаем.
+        let mut s = Stand::loading("unplugged-forever");
+        let a = s.file(0);
+        fill(&a);
+        s.ticks(1);
+        unplug(&s, false);
+        s.d.remove(s.h, true, true).unwrap();
+        assert!(lock(&s.d.list).is_empty());
+        plug(&s);
+        assert!(a.exists());
+        // Скачанное и так остаётся: диск для этого не нужен.
+        let mut s = Stand::loading("unplugged-done");
+        s.kept(|k| k.files = vec![(LEN, true); 2]);
+        s.ticks(2);
+        unplug(&s, true);
+        s.d.remove(s.h, false, false).unwrap();
+    }
+
+    /// Файл не стёрся — об этом сказано.
+    #[test]
+    fn a_file_that_stays_is_named() {
+        let s = Stand::loading("stays");
+        let a = s.file(0);
+        std::fs::remove_file(&a).unwrap();
+        std::fs::create_dir_all(a.join("x")).unwrap(); // папку как файл не стереть нигде
+        assert_eq!(s.d.remove(s.h, false, false).unwrap(), Some(a));
+        assert!(lock(&s.d.list).is_empty());
+    }
+
+    /// Папка есть, а диска на её месте нет: ни новый набор, ни следующая раздача туда писать не начинают.
+    #[test]
+    fn nothing_starts_in_place_of_the_disk() {
+        let mut s = Stand::loading("mount");
+        s.ticks(1);
+        s.d.change(s.h, |r| r.state = State::Paused).unwrap();
+        unplug(&s, true);
+        let r = s.d.pick(s.h, &[2], None, false);
+        assert_eq!(r.as_ref().err().map(|e| e.0), Some(409), "{r:?}");
+        assert_eq!(s.first(|r| r.files.len()), 2);
+        s.e.add(other()).unwrap();
+        s.d.add(other().hash, "other", &[]).unwrap();
+        let second = |s: &Stand| lock(&s.d.list)[1].now();
+        s.ticks(3);
+        assert_eq!(second(&s), "blocked");
+        assert_eq!(std::fs::read_dir(s.root.join("films")).unwrap().count(), 0, "на системный диск не пишем");
+        // Её открыл плеер.
+        assert!(!lock(&s.d.known).contains_key(&other().hash));
+        plug(&s);
+        lock(&s.d.list)[1].live.again = Some(Instant::now());
+        s.ticks(3);
+        assert_eq!(second(&s), "loading");
+        assert!(lock(&s.d.known).contains_key(&other().hash));
+    }
+
+    /// Докачанное унесли из папки, рядом ничего не начато: это не отключённый диск.
+    #[test]
+    fn moved_films_do_not_stop_the_next_one() {
+        let mut s = Stand::loading("moved");
+        s.kept(|k| k.files = vec![(LEN, true); 2]);
+        s.ticks(2);
+        std::fs::remove_dir_all(s.file(0).parent().unwrap()).unwrap();
+        s.e.add(other()).unwrap();
+        s.d.add(other().hash, "other", &[]).unwrap();
+        s.ticks(3);
+        assert_eq!(lock(&s.d.list)[1].now(), "loading");
+    }
+
+    #[test]
+    fn a_busy_name_is_told_as_it_is_on_the_disk() {
+        let s = Stand::new("busy");
+        s.e.add(film()).unwrap();
+        let dir = s.root.join("films/film");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["b.mkv.part", "a.mkv"] {
+            fill(&dir.join(name));
+            let (_, why) = s.d.add(s.h, "film", &[]).unwrap_err();
+            let told = PathBuf::from(why.strip_prefix(EXISTS).unwrap());
+            assert!(told.ends_with(name) && told.exists(), "{why}");
+        }
+    }
+
+    /// Проверка нашла порчу, потом перезапуск без диска: «Продолжить» не делает раздачу скачанной.
+    #[test]
+    fn a_spoiled_film_is_loaded_after_all() {
+        let mut s = Stand::loading("spoiled");
+        [s.file(0), s.file(1)].iter().for_each(|f| fill(f));
+        s.kept(|k| k.files = vec![(LEN, true); 2]);
+        s.ticks(2);
+        assert_eq!(s.first(|r| r.state), State::Seed);
+        s.first(|r| r.since = 1); // раздавать уже хватит
+        s.kept(|k| k.files = vec![(0, true), (LEN, true)]);
+        s.first(|r| r.state = State::Paused);
+        s.d.change(s.h, |_| ()).unwrap();
+        s.restart([false, true]);
+        unplug(&s, false);
+        s.ticks(1);
+        s.d.change(s.h, Record::resume).unwrap();
+        s.ticks(3);
+        assert_eq!(s.now(), "blocked");
+        plug(&s);
+        s.retry();
+        s.ticks(3);
+        assert_eq!(s.now(), "loading");
+    }
+
+    /// Целая раздача после «Продолжить» места на диске не просит, даже если что скачано, ещё не посмотрели.
+    #[test]
+    fn a_whole_film_needs_no_space() {
+        let mut s = Stand::loading("whole");
+        [s.file(0), s.file(1)].iter().for_each(|f| fill(f));
+        s.kept(|k| k.files = vec![(LEN, true); 2]);
+        s.ticks(2);
+        s.d.change(s.h, |r| r.state = State::Paused).unwrap();
+        let conf = format!("[download]\npath = {}\nfree = 100000 GB\n", s.root.join("films").display());
+        std::fs::write(s.root.join("torrserver.conf"), conf).unwrap();
+        s.restart([true, true]);
+        s.d.change(s.h, Record::resume).unwrap();
+        s.ticks(1);
+        assert_ne!(s.now(), "blocked");
+    }
+
+    /// Вторая раздача в той же папке, ещё не начатая.
+    fn second(s: &mut Stand) -> &'static str {
+        s.e.add(other()).unwrap();
+        s.d.add(other().hash, "other", &[]).unwrap();
+        s.ticks(3);
+        lock(&s.d.list)[1].now()
+    }
+
+    /// Диск на месте, хотя чего-то в папке нет: человек унёс готовое или стёр начатое. Новые раздачи не ждут.
+    #[test]
+    fn a_missing_file_is_not_always_a_missing_disk() {
+        let mut s = Stand::loading("moved-paused");
+        s.kept(|k| k.files = vec![(LEN, true); 2]);
+        s.ticks(2);
+        s.d.change(s.h, |r| r.state = State::Paused).unwrap();
+        std::fs::remove_dir_all(s.file(0).parent().unwrap()).unwrap();
+        assert_eq!(second(&mut s), "loading", "унесли скачанное, оно на паузе");
+        let mut s = Stand::loading("erased-by-hand");
+        s.d.change(s.h, |r| r.state = State::Paused).unwrap();
+        std::fs::remove_dir_all(s.file(0).parent().unwrap()).unwrap();
+        // Рядом лежит скачанный фильм третьей раздачи.
+        let mut near = s.first(|r| r.clone());
+        (near.hash, near.state) = ("a".repeat(40), State::Done);
+        near.files.truncate(1);
+        (near.files[0].path, near.files[0].ours) = ("near.mkv".into(), true);
+        fill(&s.root.join("films/near.mkv"));
+        assert_eq!(second(&mut s), "blocked");
+        lock(&s.d.list).push(near);
+        lock(&s.d.list)[1].live.again = Some(Instant::now());
+        s.ticks(3);
+        assert_eq!(lock(&s.d.list)[1].now(), "loading", "готовый рядом — значит, диск на месте");
+        // Готовые унесли, вместо них выбрали другой файл.
+        let mut s = Stand::new("moved-swap");
+        s.e.add(film()).unwrap();
+        s.d.add(s.h, "film", &[1]).unwrap();
+        s.ticks(3);
+        s.kept(|k| k.files = vec![(LEN, true)]);
+        s.ticks(2);
+        std::fs::remove_dir_all(s.file(0).parent().unwrap()).unwrap();
+        s.d.pick(s.h, &[2], None, false).unwrap();
+    }
+
+    /// О раздаче забыли, а диска всё нет: остальные из той же папки сами на системный диск не пойдут.
+    #[test]
+    fn forgetting_one_does_not_start_the_next() {
+        let mut s = Stand::loading("forget");
+        s.d.change(s.h, |r| r.state = State::Paused).unwrap();
+        unplug(&s, true);
+        assert_eq!(second(&mut s), "blocked");
+        s.d.remove(s.h, false, true).unwrap();
+        s.first(|r| r.live.again = None);
+        s.ticks(3);
+        assert_eq!(s.now(), "paused");
+        assert_eq!(std::fs::read_dir(s.root.join("films")).unwrap().count(), 0);
+    }
+
+    /// Раздачу никто не открывает, а по карте видно, что она цела или, наоборот, испорчена.
+    #[test]
+    fn a_closed_torrent_is_judged_by_its_map() {
+        for (n, (map, state, want)) in
+            [([true, true], State::Queue, State::Seed), ([false, true], State::Done, State::Queue)].into_iter().enumerate()
+        {
+            let mut s = Stand::loading(&format!("judged{n}"));
+            [s.file(0), s.file(1)].iter().for_each(|f| fill(f));
+            s.kept(|k| k.files = vec![(LEN, true); 2]);
+            s.ticks(2);
+            s.d.change(s.h, |r| r.state = state).unwrap();
+            let conf = format!("[download]\npath = {}\nfree = 0\nseeds = 1\nactive = 1\n", s.root.join("films").display());
+            std::fs::write(s.root.join("torrserver.conf"), conf).unwrap();
+            s.restart(map);
+            // Место занято другой.
+            let mut busy = records("q", Instant::now()).remove(0);
+            busy.hash = "b".repeat(40);
+            busy.folder = s.root.join("films");
+            lock(&s.d.list).insert(0, busy);
+            s.ticks(1);
+            assert_eq!(lock(&s.d.list)[1].state, want);
+        }
+        // Готовый файл унесли — это не порча, заново не качаем.
+        let mut s = Stand::loading("judged-moved");
+        [s.file(0), s.file(1)].iter().for_each(|f| fill(f));
+        s.kept(|k| k.files = vec![(LEN, true); 2]);
+        s.ticks(2);
+        s.d.change(s.h, |r| r.state = State::Done).unwrap();
+        std::fs::remove_file(s.file(0)).unwrap();
+        s.restart([true, true]);
+        s.ticks(2);
+        assert_eq!(s.now(), "done");
+    }
+
+    /// То же с раздачей, у которой ещё нет описания: придёт — на системный диск она не пойдёт.
+    #[test]
+    fn a_link_does_not_start_in_place_of_the_disk() {
+        let mut s = Stand::loading("forget-link");
+        s.d.change(s.h, |r| r.state = State::Paused).unwrap();
+        unplug(&s, true);
+        s.e.add(Source { info: vec![], ..other() }).unwrap();
+        s.d.add(other().hash, "other", &[]).unwrap();
+        s.ticks(2);
+        s.d.remove(s.h, false, true).unwrap();
+        s.e.add(other()).unwrap();
+        s.ticks(3);
+        assert_eq!((s.now(), s.first(|r| r.files.len())), ("paused", 1));
+        assert_eq!(std::fs::read_dir(s.root.join("films")).unwrap().count(), 0);
+        s.d.change(s.h_of(0), Record::resume).unwrap();
+        s.ticks(3);
+        assert_eq!(s.now(), "loading", "человек продолжил сам");
+    }
+
+    /// Снять готовый файл и стереть его без диска нельзя: ответ «готово» был бы неправдой.
+    #[test]
+    fn a_ready_file_is_not_erased_without_its_disk() {
+        let mut s = Stand::new("erase-pick");
+        s.e.add(film()).unwrap();
+        s.d.add(s.h, "film", &[1]).unwrap();
+        s.ticks(3);
+        s.kept(|k| k.files = vec![(LEN, true)]);
+        s.ticks(2);
+        unplug(&s, true);
+        assert_eq!(s.d.pick(s.h, &[2], None, true).unwrap_err().0, 409);
+    }
+
+    /// Раздача на паузе ещё ничего не завела: снятый файл можно вернуть сразу.
+    #[test]
+    fn a_file_that_never_began_is_dropped_at_once() {
+        let mut s = Stand::new("never");
+        s.e.add(film()).unwrap();
+        s.d.add(s.h, "film", &[]).unwrap();
+        s.d.change(s.h, |r| r.state = State::Paused).unwrap();
+        s.restart([false, false]);
+        std::fs::remove_file(s.root.join("downloads").join(format!("{}.map", s.first(|r| r.name())))).unwrap();
+        s.ticks(2);
+        s.d.pick(s.h, &[1], None, false).unwrap();
+        s.ticks(2);
+        assert_eq!(s.now(), "paused");
+        s.d.pick(s.h, &[1, 2], None, false).unwrap();
     }
 }

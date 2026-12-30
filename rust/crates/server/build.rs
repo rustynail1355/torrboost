@@ -50,7 +50,7 @@ fn main() {
     if var("CARGO_CFG_TARGET_OS") != "windows" || var("CARGO_CFG_TARGET_ENV") != "gnu" {
         return;
     }
-    let name = if var("CARGO_FEATURE_FULL").is_empty() { "TorrServer Boost Mini" } else { "TorrServer Boost" };
+    let name = if var("CARGO_FEATURE_FULL").is_empty() { "TorrBoost Mini" } else { "TorrBoost" };
     let number = format!("{},{},{},0", var("CARGO_PKG_VERSION_MAJOR"), var("CARGO_PKG_VERSION_MINOR"), var("CARGO_PKG_VERSION_PATCH"));
     let version = env::var("TS_VERSION").unwrap_or_else(|_| format!("{}-dev", var("CARGO_PKG_VERSION")));
     let icon = PathBuf::from(var("CARGO_MANIFEST_DIR")).join("torrserver.ico");

@@ -1,4 +1,4 @@
-//! Модули, которых в этой сборке нет: у Boost Mini это почти все. Файл настроек у обеих сборок общий, поэтому
+//! Модули, которых в этой сборке нет: у TorrBoost Mini это почти все. Файл настроек у обеих сборок общий, поэтому
 //! о включённом, но отсутствующем модуле говорим в журнале, а не молчим.
 
 use std::path::Path;
@@ -21,8 +21,9 @@ const KEYS: &[(&str, &str)] = &[
     ("--https-only", "https"),
 ];
 
-pub fn help(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|l| KEYS.iter().all(|(k, id)| has(id) || !l.contains(k)))
+/// Действует ли ключ в этой сборке.
+pub fn works(key: &str) -> bool {
+    KEYS.iter().all(|(k, id)| has(id) || !key.contains(k))
 }
 
 /// Пишет о модулях, которые просили включить, а их нет. Ошибка — без модуля сервер был бы открыт шире, чем просили:
@@ -36,7 +37,7 @@ pub fn check(conf: &Config, dir: &Path) -> Result<(), String> {
         };
         if m.id == "https" && (m.source == "flag" || yes("redirect") || yes("only")) {
             return Err(format!(
-                "HTTPS в {} нет, а он включён ключом, переменной TS_SSL_ENABLE или строкой redirect либо only в [https]: сервер не запускаем, чтобы не отвечать без шифрования. Уберите это или возьмите полный TorrServer Boost",
+                "HTTPS в {} нет, а он включён ключом, переменной TS_SSL_ENABLE или строкой redirect либо only в [https]: сервер не запускаем, чтобы не отвечать без шифрования. Уберите это или возьмите полный TorrBoost",
                 crate::version::NAME
             ));
         }

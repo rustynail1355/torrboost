@@ -3,7 +3,7 @@
 
 Запуск там, где собран образ, прямо на машине: tests/docker.py <образ> [папка с compare.py]
 Своя сеть Docker без выхода наружу; трекер и раздающий живут в этом процессе. За собой всё убирает.
-Образ Boost Mini узнаёт по названию в метке: проверок ffprobe, ffmpeg и модулей, которых в нём нет, не делает.
+Образ TorrBoost Mini узнаёт по названию в метке: проверок ffprobe, ffmpeg и модулей, которых в нём нет, не делает.
 Код 0 — ошибок нет.
 """
 import hashlib, http.client, http.server, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, urllib.parse
@@ -16,7 +16,7 @@ ROOT = tempfile.mkdtemp(prefix="tslite-docker-")
 WAV = C.FILES[2][1]
 AT = len(C.DATA) - WAV
 C.DATA = C.DATA[:AT] + struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", WAV - 8, b"WAVEfmt ", 16, 1, 2, 48000, 192000, 4, 16, b"data", WAV - 44) + C.DATA[AT + 44:]
-MINI = subprocess.run(["docker", "image", "inspect", "-f", '{{index .Config.Labels "org.opencontainers.image.title"}}', IMG], capture_output=True, text=True, check=True).stdout.strip() == "TorrServer Boost Mini"
+MINI = subprocess.run(["docker", "image", "inspect", "-f", '{{index .Config.Labels "org.opencontainers.image.title"}}', IMG], capture_output=True, text=True, check=True).stdout.strip() == "TorrBoost Mini"
 # Четвёртый — ролик на 14 секунд, его делает ffmpeg самого образа: на нём проверяем перекодирование.
 FILM = b"" if MINI else subprocess.run(["docker", "run", "--rm", "--network", "none", IMG, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=25:d=14", "-c:v", "libx264",
                        "-g", "50", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov", "pipe:1"], stdout=subprocess.PIPE, check=True, timeout=60).stdout
@@ -256,7 +256,7 @@ def tests():
     b.rm()
     for v in "TS_PROXYURL=gopher://u:SECRET@1.2.3.4:1", "TS_MAX_SIZE=много", "TS_SSL_CERT_PATH=/нет", "TS_SSL_PORT=8090":
         b = Box("-e", v, "-e", "TS_SSL_ENABLE=1", wait=False); code = sh("docker", "wait", b.name).stdout.strip()
-        say(v.split("=")[0] + ": не запускается и объясняет", (code, b.log()), lambda r: r[0] == "1" and any(w in r[1] for w in ("ОШИБКА", "прокси бывает", "нужно число", *(["HTTPS в TorrServer Boost Mini нет"] if MINI else []))) and "SECRET" not in r[1]); b.rm()
+        say(v.split("=")[0] + ": не запускается и объясняет", (code, b.log()), lambda r: r[0] == "1" and any(w in r[1] for w in ("ОШИБКА", "прокси бывает", "нужно число", *(["HTTPS в TorrBoost Mini нет"] if MINI else []))) and "SECRET" not in r[1]); b.rm()
     if not MINI:
         drop = folder("drop")
         b = Box("-e", "TS_TORR_DIR=/in", "-v", drop + ":/in", "-v", folder("dropconf") + ":/opt/ts/config", *safe)
@@ -275,7 +275,7 @@ def tests():
         say("TS_HTTPS_ONLY_ENABLE: обычного порта нет, проверка здоровья проходит", ("слушает 0.0.0.0:8090" in b.log(), "8443" in b.log(), b.health()), (False, True, 0)); b.rm()
     if MINI:
         b = Box("-e", "TS_SSL_ENABLE=1", wait=False); code = sh("docker", "wait", b.name).stdout.strip()
-        say("TS_SSL_ENABLE: не запускается и объясняет", (code, "HTTPS в TorrServer Boost Mini нет" in b.log()), ("1", True)); b.rm()
+        say("TS_SSL_ENABLE: не запускается и объясняет", (code, "HTTPS в TorrBoost Mini нет" in b.log()), ("1", True)); b.rm()
         b = Box("-e", "TS_TORR_DIR=/cache/in", "-e", "TS_WEBDAV_ENABLE=1", "-e", "TS_TELEGRAM_TOKEN=123:SECRET")
         say("о переменных отсутствующих модулей сказано, ключа бота в журнале нет", (b.log(), b.health()), lambda r: r[1] == 0 and "SECRET" not in r[0] and all(f"Модуль {m} включён" in r[0] for m in ("watch_folder", "webdav", "telegram"))); b.rm()
     b = Box(cmd=("sleep", "60"), wait=False); say("проверка здоровья видит, что сервера нет", b.health(), 1); b.rm()

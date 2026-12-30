@@ -1,4 +1,4 @@
-# TorrServer Boost: for AI agents
+# TorrBoost: for AI agents
 
 **Installing, configuring or repairing the server?** Start with [rust/docs/llms.txt](rust/docs/llms.txt), then read the manual: [English](rust/docs/manual.md), [Russian](rust/docs/manual.ru.md). An installed server carries the same text for its own version: `http://SERVER:8090/llms.txt`, `http://SERVER:8090/manual.md`, or `torrserver --manual` when it does not start.
 

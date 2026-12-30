@@ -1,6 +1,6 @@
-# TorrServer Boost
+# TorrBoost
 
-> A torrent streaming server for a home network: it downloads a torrent and plays the film while it arrives. Compatible with TorrServer (YouROK) MatriX.152 apps. Boost Mini is the same program with fewer modules. This page is for AI assistants that help a person install, configure or repair the server.
+> A torrent streaming server for a home network: it downloads a torrent and plays the film while it arrives. Compatible with TorrServer (YouROK) MatriX.152 apps. TorrBoost Mini is the same program with fewer modules. This page is for AI assistants that help a person install, configure or repair the server.
 
 Read the manual before you change anything: it describes every setting, every module, the API and common failures. It is built into the program and always matches the installed version, no internet and no password needed.
 
@@ -9,7 +9,7 @@ Read the manual before you change anything: it describes every setting, every mo
 - [English](manual.md): on a running server `http://SERVER:8090/manual.md`
 - [Russian](manual.ru.md): the same text, `http://SERVER:8090/manual.ru.md`
 - The server does not start: run `torrserver --manual` or `torrserver --manual=ru`. In Docker: `docker run --rm IMAGE torrserver --manual`
-- [Newest version on GitHub](https://raw.githubusercontent.com/rustynail1355/torrserver-boost/main/rust/docs/manual.md): may describe settings the installed version does not have. Check with `torrserver --version` or `GET /echo`
+- [Newest version on GitHub](https://raw.githubusercontent.com/rustynail1355/torrboost/main/rust/docs/manual.md): may describe settings the installed version does not have. Check with `torrserver --version` or `GET /echo`
 
 The manual is long. Search it for the setting name written as `[section] name`, for example `[cache] size`.
 
@@ -28,4 +28,4 @@ The manual is long. Search it for the setting name written as `[section] name`, 
 - Ask the person before you change the password, `allow`, `listen` or the proxy, before you delete torrents or files, and before you expose the port to the internet. Do not open the port to the internet.
 - Copy `torrserver.conf` before editing it.
 - `secrets.json` and the password file hold secrets. Do not print or send them anywhere.
-- The settings file with every line and its default is [rust/torrserver.conf.example](https://github.com/rustynail1355/torrserver-boost/blob/main/rust/torrserver.conf.example) on GitHub. Its comments are in Russian; the manual has the same in English.
+- The settings file with every line and its default is [rust/torrserver.conf.example](https://github.com/rustynail1355/torrboost/blob/main/rust/torrserver.conf.example) on GitHub. Its comments are in Russian; the manual has the same in English.

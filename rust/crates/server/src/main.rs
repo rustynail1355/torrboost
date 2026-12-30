@@ -1,4 +1,4 @@
-//! TorrServer Boost: запуск, остановка и ключи командной строки.
+//! TorrBoost: запуск, остановка и ключи командной строки.
 
 pub(crate) use ts_sys::log;
 
@@ -10,6 +10,7 @@ mod check;
 mod downloads;
 mod gate;
 mod guard;
+mod help;
 mod home;
 mod library;
 mod links;
@@ -140,8 +141,7 @@ fn args() -> Result<Args, String> {
             "--tray" if ts_sys::tray::HAS => a.tray = Some(plain? == "yes"),
             swap::TRIAL => a.trial = true,
             "--help" | "-h" => {
-                println!("{}", version::NAME);
-                absent::help(HELP).filter(|l| ts_sys::tray::HAS || !l.contains("--tray")).for_each(|l| println!("{l}"));
+                help::show(v.as_deref());
                 std::process::exit(0);
             }
             // Когда сервер не запускается, инструкцию больше взять негде.
@@ -154,7 +154,7 @@ fn args() -> Result<Args, String> {
             "--as-torrserver" => flag("server.as_torrserver", plain?),
             "--reset-settings" => a.reset = true,
             "--version" => {
-                println!("{} {}", version::NAME, version::VERSION);
+                println!("{} {}", version::OLD_NAME, version::VERSION);
                 std::process::exit(0);
             }
             _ => return Err(format!("незнакомый ключ {k}")),
@@ -171,47 +171,6 @@ fn max_size(v: &str) -> Result<String, String> {
         Err(_) => Err("нужно число байт".into()),
     }
 }
-
-const HELP: &str = "\
-Ключи — как у TorrServer, они главнее файла настроек torrserver.conf.
-
-  -d, --path ПАПКА         папка настроек, обычно текущая
-  -p, --port ПОРТ          порт сервера, обычно 8090
-  -i, --ip АДРЕС           на каком адресе принимать подключения; можно повторить
-      --allow СЕТЬ         кого пускать, обычно домашние сети; можно повторить
-  -a, --httpauth           спрашивать имя и пароль
-  -s, --searchwa           поиск открыт и без пароля
-  -r, --rdb                только чтение: ни раздачи, ни настройки не записывать
-  -k, --dontkill           не останавливаться по сигналу системы, только по адресу /shutdown
-  -u, --ui                 открыть страницу в браузере
-      --tray               значок рядом с часами вместо этого окна; двойной щелчок по программе делает то же, --tray=no — нет
-  -l, --logpath ФАЙЛ       файл журнала
-  -w, --weblogpath ФАЙЛ    файл запросов
-  -t, --torrentsdir ПАПКА  добавлять раздачи из файлов .torrent в этой папке
-  -m, --maxsize БАЙТ       не отдавать файлы больше этого размера
-      --torrentaddr АДРЕС  адрес и порт для пиров: 192.168.1.10:50000 или :50000
-  -4, --pubipv4 АДРЕС      внешний адрес IPv4
-  -6, --pubipv6 АДРЕС      внешний адрес IPv6
-      --proxyurl АДРЕС     прокси, например socks5://127.0.0.1:1080; с паролем — лучше переменной TS_PROXYURL
-      --proxymode ЧТО      что пускать через прокси: tracker, peers или full
-  -T, --tgtoken КЛЮЧ       включить бота Telegram; лучше переменной TS_TELEGRAM_TOKEN
-  -f, --fusepath ПАПКА     показать раздачи папкой на диске (Linux)
-      --webdav             раздачи как сетевая папка /dav
-      --ssl                второй порт с HTTPS
-      --sslport ПОРТ       порт HTTPS, обычно 8091
-      --sslcert, --sslkey  файлы сертификата и ключа
-      --force-https        переводить с обычного порта на HTTPS
-      --http-media         но видео оставить и на обычном порту
-      --https-only         обычный порт закрыть
-      --as-torrserver      представляться обычным TorrServer
-      --reset-settings     сбросить настройки и выйти
-      --trial              запуститься на пять секунд и выйти: так сервер пробует новую версию, код удачи — 86
-      --manual[=ru]        напечатать полную инструкцию по-английски или по-русски
-      --version, --help    версия; эта подсказка
-
-Полная инструкция есть и в работающем сервере, интернет не нужен: вкладка «Инструкции» на его странице.
-ИИ-помощнику дайте адрес http://адрес-сервера:8090/llms.txt (an AI assistant should start there).
-";
 
 /// Путь из ключа может быть и от текущей папки, в файле настроек он всегда полный.
 fn full(p: String) -> Result<String, String> {

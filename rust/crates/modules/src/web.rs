@@ -22,7 +22,7 @@ static PAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page.html.gz"));
 static SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/script.sha256"));
 /// Значок для закладок и главного экрана телефона: сама страница рисует свой.
 static ICON: &[u8] = include_bytes!("../../mod-dlna/files/icon-120.png");
-const MANIFEST: &str = r##"{"name":"TorrServer Boost","short_name":"TorrServer","start_url":"./","display":"standalone","background_color":"#ffffff","theme_color":"#006b47","icons":[{"src":"icon.png","sizes":"120x120","type":"image/png"}]}"##;
+const MANIFEST: &str = r##"{"name":"TorrBoost","short_name":"TorrBoost","start_url":"./","display":"standalone","background_color":"#ffffff","theme_color":"#006b47","icons":[{"src":"icon.png","sizes":"120x120","type":"image/png"}]}"##;
 /// Порог страницы в КБ: до 100 поднимать можно без вопроса.
 #[cfg(test)]
 const LIMIT: usize = 72;

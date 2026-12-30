@@ -441,7 +441,7 @@ pub struct Settings {
     pub cache_size: u64,
     /// Доля кэша впереди плеера, проценты.
     pub read_ahead: u8,
-    /// Сколько байт следующей серии скачать заранее, когда у текущей полный запас; 0 — не скачивать.
+    /// Сколько байт следующей серии скачать заранее, когда у текущей есть запас; 0 — не скачивать.
     pub next_episode: u64,
     /// Удалять кэш на диске, когда раздача закрывается.
     pub clear_on_stop: bool,
@@ -675,7 +675,7 @@ impl Default for Settings {
             cache_dir: None,
             cache_size: 64 << 20,
             read_ahead: 95,
-            next_episode: 32 << 20,
+            next_episode: 0, // при таком кэше сама не готовится
             clear_on_stop: false,
             peers_file: None,
             blocklist: None,

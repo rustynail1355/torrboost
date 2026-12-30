@@ -785,6 +785,7 @@ fn usual_preload_is_short() {
     is("[cache]\nsize = 500 MB\n", 32);
     is("[cache]\nsize = 500 MB\npreload = 50%\n", 250);
     is("[cache]\nsize = 500 MB\npreload = 0%\n", 0);
+    is("[cache]\nsize = 500 MB\npreload = ой\n", 32);
     // приложение прислало все поля, предзагрузку не трогали; потом выбрали свою
     let p = page("[cache]\nsize = 500 MB\n");
     let mut s = p.c.old(true);
@@ -796,11 +797,162 @@ fn usual_preload_is_short() {
     assert_eq!(p.c.now().preload(), 100 * MB);
 }
 
+/// Сама следующая серия готовится с кэша 512 МБ, в памяти и на диске; своя строка действует при любом.
+#[test]
+fn next_episode_needs_a_big_cache() {
+    const MB: u64 = 1 << 20;
+    let is = |p: &Page, want: u64| assert_eq!(p.c.now().engine().next_episode, want * MB, "{}", p.text());
+    for (text, want) in [
+        ("", 0),
+        ("[cache]\nsize = 511 MB\n", 0),
+        ("[cache]\nsize = 512 MB\n", 32),
+        ("[cache]\nplace = disk\npath = /cache\nsize = 511 MB\n", 0),
+        ("[cache]\nplace = disk\npath = /cache\nsize = 45 GB\n", 32),
+        ("[cache]\nnext_episode = 32 MB\n", 32),
+        ("[cache]\nnext_episode = 8 MB\n", 8),
+        ("[cache]\nsize = 45 GB\nnext_episode = no\n", 0),
+        ("[cache]\nnext_episode = ой\n", 0),
+    ] {
+        is(&page(text), want);
+    }
+    // Со страницы: то же число — уже свой выбор, сброс его забывает.
+    let p = page("");
+    p.save(&[("cache.next_episode", "32 MB")]);
+    is(&p, 32);
+    p.c.commit(p.c.prepare_reset(Scope::One("cache.next_episode")).unwrap()).unwrap();
+    is(&p, 0);
+    assert!(p.c.prepare_reset(Scope::One("cache.next_episode")).is_err());
+}
+
+/// У TorrServer проценты целые. Долю процента показываем как в файле, а приложению отдаём 1, а не 0: ноль значит «выключено».
+#[test]
+fn parts_of_a_percent_are_kept() {
+    const SIZE: u64 = 1000 << 20;
+    let file = "[cache]\nsize = 1000 MB\npreload = 1%\n";
+    let shows = |p: &Page, key: &str| (p.item(key).value, p.item(key).source);
+    let near = |p: &Page, part: f64| assert!((p.c.now().preload() as f64 - SIZE as f64 * part).abs() < 2., "{}", p.c.now().preload());
+    let mut p = page(file);
+    p.save(&[("cache.preload", "0.3%")]);
+    for again in [false, true] {
+        if again {
+            p.again();
+        }
+        assert_eq!(shows(&p, "cache.preload"), ("0.3%".into(), "file"));
+        assert_eq!(p.c.old(true)["PreloadCache"], 1);
+        near(&p, 0.003);
+        // приложение или бот прочитали всё, поменяли другое и прислали назад
+        let mut s = p.c.old(true);
+        s["ConnectionsLimit"] = 40.into();
+        p.c.set_old(s).unwrap();
+        assert_eq!(p.c.now().num("peers.connections"), 40.);
+        near(&p, 0.003);
+        // со страницы поменяли соседнюю строку
+        p.save(&[("cache.ahead", "80%")]);
+        assert_eq!(shows(&p, "cache.preload"), ("0.3%".into(), "file"));
+        near(&p, 0.003);
+    }
+    assert!(p.text().contains("\npreload = 0.3%"), "{}", p.text());
+    // выключить нарочно приложение по-прежнему может
+    let mut s = p.c.old(true);
+    s["PreloadCache"] = 0.into();
+    p.c.set_old(s).unwrap();
+    assert_eq!((p.c.now().preload(), shows(&p, "cache.preload")), (0, ("0%".into(), "app")));
+    // остальные проценты и дроби
+    let p = page(
+        "[vars]\nnet = 100 Mbit\n[speed]\nmax = 0.333 * net\n[cache]\nahead = 85.5%\npreload = 12.5%\n[download]\nseed_ratio = 0.3\n[expert]\ntop_share = 12.5%\n",
+    );
+    for (key, want) in [
+        ("cache.ahead", "85.5%"),
+        ("cache.preload", "12.5%"),
+        ("expert.top_share", "12.5%"),
+        ("download.seed_ratio", "0.3"),
+        ("speed.max", "0.333 * net"),
+    ] {
+        assert_eq!(shows(&p, key), (want.into(), "file"), "{key}");
+    }
+    assert_eq!(page("[cache]\npreload = 0%\n").c.old(true)["PreloadCache"], 0);
+    // урезанный по памяти кэш показываем таким, какой он есть
+    let p = page_with("[cache]\nsize = 4 GB\n", &[], Some(2 << 30));
+    assert_ne!(p.item("cache.size").value, "4 GB");
+}
+
+/// Предзагрузка размером: `200 MB` действует как написано, но не больше кэша. Приложения видят целые проценты.
+#[test]
+fn preload_by_size() {
+    const MB: u64 = 1 << 20;
+    let is = |line: &str, want: u64, app: i64| {
+        let p = page(&format!("[vars]\nmy = 100 MB\n[cache]\nsize = 45 GB\npreload = {line}\n"));
+        assert_eq!((p.c.now().preload(), p.c.old(true)["PreloadCache"].as_i64(), p.c.problems()), (want, Some(app), vec![]), "{line}");
+        assert_eq!((p.item("cache.preload").value.as_str(), p.item("cache.preload").source), (line, "file"));
+    };
+    is("200 MB", 200 * MB, 1);
+    is("200МБ", 200 * MB, 1);
+    is("1.5 GB", 1536 * MB, 3);
+    is("2 * my", 200 * MB, 1);
+    is("32 MB", 32 * MB, 1);
+    is("0 MB", 0, 0);
+    is("100 GB", 45 * 1024 * MB, 100);
+    // прежние записи
+    is("200 MB / 45 GB", 200 * MB, 1);
+    is("0.3%", (45. * 1024. * MB as f64 * 0.003) as u64, 1);
+    is("10%", 4608 * MB, 10);
+    for bad in ["200", "101%", "5 min", "3 MB/s", "2 PB"] {
+        let p = page(&format!("[cache]\nsize = 500 MB\npreload = {bad}\n"));
+        assert!(p.c.now().preload() == 32 * MB && !p.c.problems().is_empty(), "{bad}");
+        assert!(matches!(p.c.prepare(&map(&[("cache.preload", bad)])), Err(Refused::Bad(_))), "{bad}");
+    }
+    // ключ запуска
+    let p = page_with("[cache]\nsize = 500 MB\npreload = 1%\n", &[("cache.preload", "64 MB".into())], None);
+    assert_eq!((p.c.now().preload(), p.item("cache.preload").value), (64 * MB, "64 MB".into()));
+    // кэш урезан по памяти: и доля для приложений — от урезанного
+    let p = page_with("[cache]\nsize = 4 GB\npreload = 200 MB\n", &[], Some(1000 * MB));
+    assert_eq!((p.c.now().preload(), p.c.old(true)["PreloadCache"].as_i64()), (200 * MB, Some(33)));
+}
+
+/// Приложение читает все настройки, меняет одну и шлёт назад: размер из файла от этого не плывёт.
+#[test]
+fn preload_by_size_survives_apps() {
+    const MB: u64 = 1 << 20;
+    let mut p = page("[cache]\nsize = 1000 MB\n");
+    p.save(&[("cache.preload", "200 MB")]);
+    let send = |p: &Page, field: &str, v: i64| {
+        let mut s = p.c.old(true);
+        s[field] = v.into();
+        p.c.set_old(s).unwrap();
+    };
+    for again in [false, true] {
+        if again {
+            p.again();
+        }
+        assert_eq!(p.c.old(true)["PreloadCache"], 20);
+        send(&p, "ConnectionsLimit", 40);
+        assert_eq!((p.c.now().preload(), p.item("cache.preload").source), (200 * MB, "file"));
+        // кэш меняет приложение: доля другая, размер прежний
+        send(&p, "CacheSize", 400 << 20);
+        assert_eq!((p.c.now().preload(), p.c.old(true)["PreloadCache"].as_i64()), (200 * MB, Some(50)));
+        send(&p, "CacheSize", 45 << 30);
+        assert_eq!((p.c.now().preload(), p.c.old(true)["PreloadCache"].as_i64()), (200 * MB, Some(1)));
+        send(&p, "CacheSize", 1000 << 20);
+        assert_eq!((p.c.now().preload(), p.item("cache.preload").value.as_str()), (200 * MB, "200 MB"));
+        // своё число при временном кэше — выбор, даже если с кэшем из файла вышла бы та же доля
+        send(&p, "CacheSize", 400 << 20);
+        send(&p, "PreloadCache", 20);
+        assert_eq!((p.c.now().preload(), p.item("cache.preload").source), (80 * MB, "app"));
+        send(&p, "CacheSize", 1000 << 20);
+        // выбрали в приложении своё: действует до перезапуска
+        send(&p, "PreloadCache", 50);
+        assert_eq!((p.c.now().preload(), p.item("cache.preload").source), (500 * MB, "app"));
+        send(&p, "ConnectionsLimit", 41);
+        assert_eq!(p.c.now().preload(), 500 * MB);
+    }
+    assert!(p.text().contains("\npreload = 200 MB"), "{}", p.text());
+}
+
 /// Сброс возвращает обычную предзагрузку, а не половину кэша, даже если число когда-то прислало приложение.
 #[test]
 fn reset_preload_is_usual() {
     let reset = |p: &Page| p.c.commit(p.c.prepare_reset(Scope::One("cache.preload")).unwrap()).unwrap();
-    for line in ["7%", "50%", "7%\npreload = 9%"] {
+    for line in ["7%", "50%", "200 MB", "7%\npreload = 9%"] {
         let mut p = page("[cache]\nsize = 500 MB\n");
         let mut s = p.c.old(true);
         s["PreloadCache"] = 20.into();

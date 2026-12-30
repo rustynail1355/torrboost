@@ -2158,6 +2158,51 @@ fn spoiled_and_missing_files_are_noticed() {
     wait("вернулся", || downloaded(&*e, h, 1) && e.kept(h).unwrap().trouble.is_none());
 }
 
+/// Диск отключён, а папка на его месте есть: файлов там не заводим, даже если ничего ещё не скачано или выбрали другой файл.
+#[test]
+fn an_empty_folder_is_not_the_disk() {
+    let (a, b) = (Dir::new("keep-empty-a"), Dir::new("keep-empty-b"));
+    let f = film(73);
+    let h = f.0.hash;
+    let (_s, addr) = seed(&a.0, &[&f], |_| {});
+    let set = settings(&b.0.join("cache"));
+    std::fs::create_dir_all(b.0.join("cache")).unwrap();
+    let e = launch(&set, |_| {}).unwrap();
+    let missing = |k: &Keep| {
+        e.close(h, false).unwrap();
+        std::fs::rename(b.0.join("film"), b.0.join("away")).unwrap();
+        e.add(f.0.clone()).unwrap();
+        e.keep(h, k).unwrap();
+        wait("диска нет", || matches!(e.kept(h).and_then(|k| k.trouble), Some(KeepTrouble::Missing(_))));
+        assert!(!b.0.join("film").exists(), "новых файлов нет");
+        std::fs::rename(b.0.join("away"), b.0.join("film")).unwrap();
+        e.close(h, false).unwrap();
+    };
+    // Файл заведён, а раздающих ещё не было.
+    e.add(f.0.clone()).unwrap();
+    e.keep(h, &keep(&b.0, &[1])).unwrap();
+    wait("файл заведён", || e.kept(h).is_some_and(|k| k.ready) && b.0.join("film/a.mkv.part").exists());
+    missing(&keep(&b.0, &[1]));
+    // Вместо него выбрали другой.
+    let other = Keep { gone: keep(&b.0, &[1]).files, ..keep(&b.0, &[2]) };
+    e.add(f.0.clone()).unwrap();
+    e.keep(h, &keep(&b.0, &[1])).unwrap();
+    wait("нашёлся", || e.kept(h).is_some_and(|k| k.ready));
+    missing(&other);
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &other).unwrap();
+    e.load(h, Load::Download).unwrap();
+    wait("диск вернулся", || downloaded(&*e, h, 1));
+    // Готовый унесли и выбрали вместо него соседний, с общим куском: это не пропажа диска.
+    e.close(h, false).unwrap();
+    std::fs::remove_file(b.0.join("film/b.mkv")).unwrap();
+    e.add(Source { peers: vec![addr], ..f.0.clone() }).unwrap();
+    e.keep(h, &Keep { gone: keep(&b.0, &[2]).files, ..keep(&b.0, &[1]) }).unwrap();
+    e.load(h, Load::Download).unwrap();
+    wait("скачан соседний", || downloaded(&*e, h, 1));
+    assert!(std::fs::read(b.0.join("film/a.mkv")).unwrap() == f.1[..f.2[0]]);
+}
+
 /// Перезапуск посреди закачки: скачанное до него второй раз не качается.
 #[test]
 fn a_download_goes_on_after_a_restart() {
@@ -2467,7 +2512,8 @@ fn a_paused_download_writes_nothing() {
     wait("продолжили — всё из кэша", || downloaded(&*e, h, 1));
 }
 
-/// Текущая серия набрана — начало следующей уже ждёт. С маленьким кэшем и с выключенной строкой её не трогаем.
+/// Текущая серия набрана — начало следующей уже ждёт. С маленьким кэшем — сколько влезет в его восьмую часть, с самым
+/// маленьким и с выключенной строкой её не трогаем.
 #[test]
 fn the_next_episode_waits_ready() {
     let a = Dir::new("next-a");
@@ -2475,10 +2521,11 @@ fn the_next_episode_waits_ready() {
     let h = f.0.hash;
     let (_s, addr) = seed(&a.0, &[&f], |_| {});
     for (memory, cache, next, waits) in [
-        (false, 64 << 20, 32 << 20, true),
-        (true, 64 << 20, 32 << 20, true),
-        (false, 64 << 20, 0, false),
-        (false, 5 << 20, 32 << 20, false),
+        (false, 64 << 20, 32 << 20, usize::MAX),
+        (true, 64 << 20, 32 << 20, usize::MAX),
+        (false, 64 << 20, 0, 0),
+        (false, 5 << 19, 32 << 20, 4), // место на пять кусков, первый общий с прежней серией
+        (false, 7 << 16, 32 << 20, 0),
     ] {
         let b = Dir::new("next-b");
         let mut set = settings(&b.0);
@@ -2497,11 +2544,11 @@ fn the_next_episode_waits_ready() {
         }
         let first = f.2[0].div_ceil(PIECE) as u32;
         let ready = || e.cache(h).unwrap().list.iter().filter(|p| p.id >= first && p.verified).count();
-        if waits {
-            wait("следующая серия готова", || ready() == (f.1.len()).div_ceil(PIECE) - first as usize);
-        } else {
+        let want = waits.min(f.1.len().div_ceil(PIECE) - first as usize);
+        wait("следующая серия готова", || ready() == want);
+        if want == waits {
             std::thread::sleep(Duration::from_millis(1500));
-            assert_eq!(ready(), 0, "кэш {cache}, заранее {next}");
+            assert_eq!(ready(), want, "кэш {cache}, заранее {next}");
         }
     }
 }

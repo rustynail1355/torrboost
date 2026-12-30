@@ -17,7 +17,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-const NEW: &str = "# Настройки TorrServer Boost. Все строки с пояснениями — в torrserver.conf.example.\n";
+const NEW: &str = "# Настройки TorrBoost. Все строки с пояснениями — в torrserver.conf.example.\n";
 
 /// Настройки из нескольких строк: на странице это одно поле.
 pub(crate) const RULES: &str = "speed.rules";
@@ -25,6 +25,8 @@ pub(crate) const VARS: &str = "speed.vars";
 
 /// `preload = 50%` в файле — уже свой выбор: обычное (№99) действует, только пока строки нет.
 const PRELOAD: &str = "cache.preload";
+/// У этих настроек строка в файле значит больше, чем её число: сброс строку выключает.
+const OWN: &[&str] = &[PRELOAD, "cache.next_episode"];
 
 /// Этими настройками можно отрезать себе доступ, поэтому общий сброс их не трогает.
 const DANGER: &[&str] = &["server.port", "server.listen", "server.allow", "server.names", "server.read_only"];
@@ -50,8 +52,8 @@ pub struct Change {
     secrets: BTreeMap<String, String>,
     /// Поля TorrServer, которые меняются: временная правка приложения для них кончается.
     fields: Vec<&'static str>,
-    /// Вернуть обычную предзагрузку: число, которое прислало приложение, тоже забыть.
-    usual_preload: bool,
+    /// Строки из `OWN`, которые выключаем.
+    off: Vec<&'static str>,
 }
 
 /// Правка не принята, ничего не изменилось.
@@ -161,7 +163,7 @@ impl State {
             edits: vec![],
             secrets: BTreeMap::new(),
             fields: vec![],
-            usual_preload: false,
+            off: vec![],
         };
         let pace = self.pace(&ch.conf);
         for name in names {
@@ -248,7 +250,7 @@ impl Config {
         let s = self.state();
         let before = Conf::parse(&was);
         let (mut bad, mut text) = (BTreeMap::new(), Text::new(&was));
-        let (mut edits, mut secrets, mut usual_preload) = (vec![], BTreeMap::new(), false);
+        let (mut edits, mut secrets, mut off) = (vec![], BTreeMap::new(), vec![]);
         let names: Vec<&str> = [VARS, RULES].into_iter().chain(KEYS.iter().map(|k| k.name)).collect();
         for name in set.keys().filter(|n| !names.contains(&n.as_str())) {
             bad.insert(name.clone(), "такой настройки нет".to_string());
@@ -266,9 +268,9 @@ impl Config {
                 continue;
             }
             match self.one(&s, &before, name, val.trim(), &mut secrets) {
-                Ok(_) if name == PRELOAD && val.trim().is_empty() => {
+                Ok(_) if val.trim().is_empty() && OWN.contains(&name) => {
                     text.unset(name);
-                    usual_preload = true;
+                    off.extend(OWN.iter().filter(|n| **n == name));
                 }
                 Ok(val) => {
                     let e = Edit::new(name, &val);
@@ -319,7 +321,7 @@ impl Config {
         if !bad.is_empty() {
             return Err(Refused::Bad(bad));
         }
-        (ch.edits, ch.secrets, ch.usual_preload) = (edits, secrets, usual_preload);
+        (ch.edits, ch.secrets, ch.off) = (edits, secrets, off);
         Ok(ch)
     }
 
@@ -378,7 +380,7 @@ impl Config {
                         && !["network.proxy", "network.proxy_mode", "network.listen"].contains(&it.key.as_str())
                 }
             };
-            let own = it.value != it.default || it.key == PRELOAD && it.source != "default";
+            let own = it.value != it.default || OWN.contains(&it.key.as_str()) && it.source != "default";
             if mine && it.edit && (own || self.state().disk.has_problem(&it.key)) {
                 set.insert(it.key, String::new());
             }
@@ -567,7 +569,8 @@ impl Config {
         let before = ch.secrets.keys().map(|k| (k.clone(), s.secrets.get(k).unwrap_or_default().to_string())).collect();
         s.secrets.set(&ch.secrets).map_err(|e| SaveError::Other(format!("пароль не записан: {e}")))?;
         let base = s.base.clone();
-        if ch.usual_preload && old::num(&base, "PreloadCache") != 50 {
+        // Число, которое прислало приложение, тоже забыть.
+        if ch.off.contains(&PRELOAD) && old::num(&base, "PreloadCache") != 50 {
             let mut new = base.clone();
             new.insert("PreloadCache".into(), 50.into());
             if let Err(e) = self.keep_old(&mut s, new) {
@@ -601,10 +604,11 @@ impl Config {
 
     /// Файл закрыт. Если все строки есть и у TorrServer, сохраняем их в `settings.json`.
     fn old_way(&self, s: &mut State, ch: &Change) -> Result<(), SaveError> {
-        if ch.usual_preload && s.disk.line(PRELOAD).is_some() {
+        let here = ch.off.iter().filter(|n| s.disk.line(n).is_some()).filter_map(|n| find(n));
+        let off: Vec<_> = here.map(|i| Edit::new(&KEYS[i].name.replacen('.', ".#", 1), KEYS[i].def)).collect();
+        if !off.is_empty() {
             // Выключить строку можно только в самом файле.
-            let edits = [&ch.edits[..], &[Edit::new("cache.#preload", "50%")]].concat();
-            return Err(SaveError::Locked(lines_of(&edits)));
+            return Err(SaveError::Locked(lines_of(&[&ch.edits[..], &off].concat())));
         }
         let mut base = s.base.clone();
         for e in &ch.edits {
@@ -612,7 +616,8 @@ impl Config {
             let fits = i.filter(|&i| {
                 s.disk.set[i].is_none() && KEYS[i].field_name().is_some() && !(KEYS[i].name == "trackers.list" && e.val == "no")
             });
-            let line = i.and_then(|i| ch.conf.set[i].as_ref());
+            // Размер в целых процентах не сохранить: 200 MB от 45 GB стали бы 460 MB.
+            let line = i.and_then(|i| ch.conf.set[i].as_ref()).filter(|l| !matches!(l.val, crate::keys::Val::Size(_)));
             let (Some(i), Some(line)) = (fits, line) else { return Err(SaveError::Locked(lines_of(&ch.edits))) };
             KEYS[i].write_old(&line.val, &mut base);
         }

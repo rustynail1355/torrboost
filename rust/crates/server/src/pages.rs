@@ -13,7 +13,7 @@ pub fn stat(app: &App, r: &Request) -> Result<Response, Response> {
     let mut out = String::new();
     let Ok(engine) = app.lib.engine() else { return Ok(Response::text(200, "Torrent client is not connected\n")) };
     let list = engine.list();
-    let _ = writeln!(out, "TorrServer Boost {}\nListen port: {}\nTorrents: {}", crate::version::VERSION, engine.port(), list.len());
+    let _ = writeln!(out, "TorrBoost {}\nListen port: {}\nTorrents: {}", crate::version::VERSION, engine.port(), list.len());
     for t in list {
         let s = &t.stats;
         let _ = writeln!(out, "\n{}\n{} {:?}, {} bytes, pieces of {}", line(&t.name), t.hash, t.phase, t.size, t.piece_len);

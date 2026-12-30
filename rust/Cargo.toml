@@ -3,13 +3,13 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "3.2.0"
+version = "3.3.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
 [workspace.metadata.release]
 # Адрес публичного репозитория: он попадает в SOURCE.txt, в метку образа и в ссылки README из архивов.
-repository = "https://github.com/rustynail1355/torrserver-boost"
+repository = "https://github.com/rustynail1355/torrboost"
 
 [workspace.dependencies]
 ts-sys = { path = "crates/sys" }

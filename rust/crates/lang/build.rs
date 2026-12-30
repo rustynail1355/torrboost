@@ -33,7 +33,7 @@ fn main() {
     table("PAGES", &|l| format!("{:?}", file::page(l).to_string()), "&str", &[]);
     // Русский и английский уже лежат в самой странице.
     table("MORE_PAGES", &|l| format!("{:?}", file::page(l).to_string()), "&str", &["en", "ru"]);
-    for (name, section) in [("BOT", "bot"), ("WINDOWS", "windows"), ("ERRORS", "errors")] {
+    for (name, section) in [("BOT", "bot"), ("WINDOWS", "windows"), ("HELP", "help"), ("ERRORS", "errors")] {
         let one = |l: &[file::Line]| {
             let l = l.iter().filter(|l| l.section == section).map(|l| format!("({:?}, {:?}),", l.key, l.text));
             format!("&[{}]", l.collect::<String>())

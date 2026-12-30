@@ -20,6 +20,8 @@ pub enum Apply {
 pub enum Val {
     /// Байты, секунды, байты в секунду, доля или штуки. Слово вместо числа (no, all, auto) — ноль.
     Num(f64),
+    /// Байты там, где обычно пишут долю.
+    Size(f64),
     Yes(bool),
     /// Пусто — auto, all или «не задано».
     Text(String),
@@ -28,9 +30,11 @@ pub enum Val {
 
 type Item = fn(&str) -> Result<String, String>;
 
+/// `Part` — доля кэша или размер: 1% и 200 MB.
 pub enum Kind {
     Num { unit: Unit, word: &'static str, lo: f64, hi: f64 },
     Whole { word: &'static str, lo: f64, hi: f64 },
+    Part,
     Yes,
     Choice(&'static [&'static str]),
     Path,
@@ -80,6 +84,12 @@ impl Key {
                 v if v.fract() == 0. => Val::Num(v),
                 _ => return Err("нужно целое число".into()),
             },
+            Kind::Part => match expr::eval(val, vars)? {
+                v if v.unit == Unit::Number && (0. ..=1.).contains(&v.v) => Val::Num(v.v),
+                v if v.unit == Unit::Size && (0. ..1.).contains(&v.v) => Val::Num(0.),
+                v if v.unit == Unit::Size && (1. ..=(1u64 << 50) as f64).contains(&v.v) => Val::Size(v.v),
+                _ => return Err("нужны проценты от 0 до 100% или размер, например 200 MB".into()),
+            },
             Kind::Yes => Val::Yes(yes_no(val)?),
             Kind::Choice(words) => match words.iter().find(|w| word(w)) {
                 Some(w) => Val::Text(w.to_string()),
@@ -110,9 +120,13 @@ impl Key {
 
     /// Кладёт значение в поля TorrServer.
     pub fn write_old(&self, v: &Val, m: &mut Old) {
+        let cache = old::num(m, "CacheSize") as f64;
         let mut put = |f: &str, v: serde_json::Value| drop(m.insert(f.into(), v));
         match (self.field, v) {
-            (Field::Num(f, per), Val::Num(v)) => put(f, ((v / per + 1e-6) as i64).into()),
+            // Поле целое, а ноль в нём — «нет» или «выключено»: доля единицы (0.3%) — это 1, а не 0.
+            (Field::Num(f, per), Val::Num(v)) => put(f, ((v / per + 1e-6) as i64).max((*v > 0.) as i64).into()),
+            // Размера у TorrServer нет, только доля кэша: тоже не меньше 1.
+            (Field::Num(f, per), Val::Size(v)) => put(f, ((v / cache.max(1.) / per + 1e-6) as i64).clamp(1, 100).into()),
             (Field::Yes(f), Val::Yes(v)) => put(f, (*v).into()),
             (Field::Not(f), Val::Yes(v)) => put(f, (!v).into()),
             (Field::Text(f), Val::Text(v)) => put(f, v.as_str().into()),
@@ -148,7 +162,8 @@ impl Key {
             (Val::Num(v), Kind::Num { unit: Unit::Size, .. }) => size_text(*v),
             (Val::Num(v), Kind::Num { unit: Unit::Time, .. }) => time_text(*v),
             (Val::Num(v), Kind::Num { unit: Unit::Rate, .. }) => rate_text(*v),
-            (Val::Num(v), Kind::Num { .. }) => format!("{}%", (v * 1e4).round() / 1e2),
+            (Val::Size(v), _) => size_text(*v),
+            (Val::Num(v), Kind::Num { .. } | Kind::Part) => format!("{}%", (v * 1e4).round() / 1e2),
             (Val::Num(v), _) => v.to_string(),
             (Val::Text(v), _) if v.is_empty() => self.def.into(),
             (Val::Text(v), _) => v.clone(),
@@ -330,7 +345,7 @@ pub static KEYS: &[Key] = {
         key("cache.path", "", Path, Field::Text("TorrentsSavePath"), Engine),
         key("cache.size", "64 MB", num(Size, "", 32. * MB, (1u64 << 50) as f64), Field::Num("CacheSize", 1.), Engine),
         key("cache.ahead", "95%", num(Number, "", 0.05, 1.), Field::Num("ReaderReadAHead", 0.01), Engine),
-        key("cache.preload", "50%", num(Number, "", 0., 1.), Field::Num("PreloadCache", 0.01), Engine),
+        key("cache.preload", "50%", Kind::Part, Field::Num("PreloadCache", 0.01), Engine),
         key("cache.next_episode", "32 MB", num(Size, "no", 0., 1024. * MB), NO, Engine),
         key("cache.clear_on_stop", "no", Yes, Field::Yes("RemoveCacheOnDrop"), Engine),
         //
